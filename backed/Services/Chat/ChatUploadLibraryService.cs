@@ -58,12 +58,16 @@ public sealed class ChatUploadLibraryService : IChatUploadLibraryService
                 var userId = GetString(value, "UserId") ?? GetString(value, "userId");
                 var sessionId = GetString(value, "SessionId") ?? GetString(value, "sessionId");
                 var storedFileName = GetString(value, "StoredFileName") ?? GetString(value, "storedFileName");
-                if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(sessionId) || string.IsNullOrWhiteSpace(storedFileName)) continue;
+                var isDrawing = value.TryGetProperty("IsDrawing", out var drawing) && drawing.ValueKind == JsonValueKind.True;
+                if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(storedFileName)) continue;
+                // Drawing history manifests only reference the saved original.
+                if (isDrawing ? !string.IsNullOrWhiteSpace(sessionId) : string.IsNullOrWhiteSpace(sessionId)) continue;
                 var directory = Path.GetDirectoryName(manifestPath)!;
                 var storedPath = Path.GetFullPath(Path.Combine(directory, storedFileName));
                 if (!IsPathInsideRoot(storedPath, root)) continue;
+                if (isDrawing && !File.Exists(storedPath)) continue;
                 var id = Path.GetFileNameWithoutExtension(manifestPath);
-                var kind = directory.Contains($"{Path.DirectorySeparatorChar}extracted{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ? "extracted_text" : directory.Contains($"{Path.DirectorySeparatorChar}files{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ? "document" : "image";
+                var kind = isDrawing ? "image" : directory.Contains($"{Path.DirectorySeparatorChar}extracted{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ? "extracted_text" : directory.Contains($"{Path.DirectorySeparatorChar}files{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ? "document" : "image";
                 files.Add(new StoredUpload(new ChatUploadFileDto { Id = id, FileName = GetString(value, "FileName") ?? GetString(value, "fileName") ?? storedFileName, ContentType = GetString(value, "ContentType") ?? GetString(value, "contentType") ?? "application/octet-stream", SizeBytes = GetLong(value, "SizeBytes") ?? GetLong(value, "sizeBytes") ?? 0, Kind = kind, ExtractionStatus = GetString(value, "ExtractionStatus") ?? GetString(value, "extractionStatus"), SessionId = sessionId, SourceAttachmentId = GetString(value, "SourceAttachmentId") ?? GetString(value, "sourceAttachmentId"), UploaderId = userId, CreatedAt = File.GetLastWriteTimeUtc(manifestPath) }, storedPath));
             }
             catch (IOException) { }

@@ -17,7 +17,7 @@ const cards: Array<{ id: string; titleKey?: TranslationKey; descKey?: Translatio
   { id: "git-accounts", titleKey: "settings.gitAccounts", descKey: "settings.gitAccountsDesc", icon: GitBranch, href: "/settings/git-accounts" },
   { id: "chat", titleKey: "settings.chat", descKey: "settings.chatDesc", icon: MessageSquare, href: "/settings" },
   { id: "usage", titleKey: "settings.usage", descKey: "settings.usageDesc", icon: BarChart3, href: "/settings/usage" },
-  { id: "uploads", title: "我的上传", description: "查看聊天中已发送的图片、文档和文本提取。", icon: FileUp, href: "/settings/uploads" },
+  { id: "uploads", title: "我的上传", description: "查看已保存的绘图、已发送的附件和文本提取。", icon: FileUp, href: "/settings/uploads" },
   { id: "account-security", title: "账号安全", description: "验证当前密码后修改登录密码，修改完成将退出所有登录会话。", icon: KeyRound, href: "/settings/account" },
   { id: "memory", titleKey: "nav.memory", descKey: "settings.memoryDesc", icon: Brain, href: "/settings" },
 ];

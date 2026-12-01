@@ -11,6 +11,7 @@ namespace AiAgent.Backend.Services.Chat;
 public interface IChatImageAttachmentService
 {
     Task<ChatImageAttachmentDto> SaveAsync(AuthenticatedUser user, IFormFile file, CancellationToken cancellationToken);
+    Task<ChatImageAttachmentDto> SaveDrawingAsync(AuthenticatedUser user, IFormFile file, CancellationToken cancellationToken);
     Task<List<ResolvedChatImageAttachment>> ResolveLocalAttachmentsAsync(AuthenticatedUser user, string? sessionId, IReadOnlyCollection<string> attachmentIds, CancellationToken cancellationToken);
     Task<List<ResolvedChatImageAttachment>> PersistForSessionAsync(AuthenticatedUser user, string sessionId, IReadOnlyCollection<string> attachmentIds, CancellationToken cancellationToken);
     Task<ChatImageContent?> OpenTemporaryImageAsync(AuthenticatedUser user, string attachmentId, CancellationToken cancellationToken);
@@ -40,7 +41,13 @@ public sealed class ChatImageAttachmentService : IChatImageAttachmentService
         _rootPath = ResolveRootPath(configuration);
     }
 
-    public async Task<ChatImageAttachmentDto> SaveAsync(AuthenticatedUser user, IFormFile file, CancellationToken cancellationToken)
+    public Task<ChatImageAttachmentDto> SaveAsync(AuthenticatedUser user, IFormFile file, CancellationToken cancellationToken)
+        => SaveImageAsync(user, file, isDrawing: false, cancellationToken);
+
+    public Task<ChatImageAttachmentDto> SaveDrawingAsync(AuthenticatedUser user, IFormFile file, CancellationToken cancellationToken)
+        => SaveImageAsync(user, file, isDrawing: true, cancellationToken);
+
+    private async Task<ChatImageAttachmentDto> SaveImageAsync(AuthenticatedUser user, IFormFile file, bool isDrawing, CancellationToken cancellationToken)
     {
         PruneExpired();
         if (file == null || file.Length <= 0) throw new InvalidOperationException("Image file is empty.");
@@ -51,11 +58,14 @@ public sealed class ChatImageAttachmentService : IChatImageAttachmentService
         var headerCount = await source.ReadAsync(header.AsMemory(0, header.Length), cancellationToken);
         var format = DetectFormat(header.AsSpan(0, headerCount))
             ?? throw new InvalidOperationException("Only PNG, JPEG, WebP, and GIF images are supported.");
+        if (isDrawing && format.ContentType != "image/png") throw new InvalidOperationException("Drawings must be PNG images.");
 
-        Directory.CreateDirectory(RootPath);
+        var directory = isDrawing ? GetDrawingsPath(user.Id) : RootPath;
+        Directory.CreateDirectory(directory);
         var id = Guid.NewGuid().ToString("N");
-        var targetPath = Path.Combine(RootPath, $"{id}{format.Extension}");
+        var targetPath = Path.Combine(directory, $"{id}{format.Extension}");
         var tempPath = $"{targetPath}.uploading";
+        var attachment = new StoredAttachment(user.Id, targetPath, SafeFileName(file.FileName), format.ContentType, file.Length, DateTime.UtcNow.AddMinutes(RetentionMinutes));
 
         try
         {
@@ -66,6 +76,11 @@ public sealed class ChatImageAttachmentService : IChatImageAttachmentService
                 await target.FlushAsync(cancellationToken);
             }
             File.Move(tempPath, targetPath);
+            if (isDrawing)
+            {
+                await WriteManifestAsync(Path.Combine(directory, $"{id}.json"),
+                    CreateManifest(attachment, sessionId: null, isDrawing: true), cancellationToken);
+            }
         }
         catch
         {
@@ -74,10 +89,9 @@ public sealed class ChatImageAttachmentService : IChatImageAttachmentService
             throw;
         }
 
-        var attachment = new StoredAttachment(user.Id, targetPath, SafeFileName(file.FileName), format.ContentType, file.Length, DateTime.UtcNow.AddMinutes(RetentionMinutes));
-        _attachments[id] = attachment;
+        if (!isDrawing) _attachments[id] = attachment;
         _logger.LogInformation("Chat image uploaded. AttachmentId={AttachmentId}, UserId={UserId}, Bytes={Bytes}", id, user.Id, file.Length);
-        return new ChatImageAttachmentDto { Id = id, FileName = attachment.FileName, ContentType = attachment.ContentType, SizeBytes = attachment.SizeBytes };
+        return ToDto(id, attachment);
     }
 
     public Task<List<ResolvedChatImageAttachment>> ResolveLocalAttachmentsAsync(AuthenticatedUser user, string? sessionId, IReadOnlyCollection<string> attachmentIds, CancellationToken cancellationToken)
@@ -94,8 +108,9 @@ public sealed class ChatImageAttachmentService : IChatImageAttachmentService
             if (!_attachments.TryGetValue(id, out var attachment) && !string.IsNullOrWhiteSpace(sessionId))
             {
                 attachment = LoadPersistedAttachment(user, sessionId, id);
-                if (attachment != null) _attachments.TryAdd(id, attachment);
+                if (attachment is { IsDrawing: false }) _attachments.TryAdd(id, attachment);
             }
+            attachment ??= LoadDrawing(user, id);
             if (attachment == null || !string.Equals(attachment.UserId, user.Id, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException("Image attachment was not found or is no longer available.");
@@ -122,7 +137,17 @@ public sealed class ChatImageAttachmentService : IChatImageAttachmentService
         {
             cancellationToken.ThrowIfCancellationRequested();
             var id = item.Attachment.Id;
-            var stored = _attachments[id];
+            if (!_attachments.TryGetValue(id, out var stored))
+            {
+                var drawing = LoadDrawing(user, id) ?? throw new InvalidOperationException("Image attachment was not found or is no longer available.");
+                var drawingManifest = Path.Combine(historyPath, $"{id}.json");
+                if (!File.Exists(drawingManifest))
+                {
+                    await WriteManifestAsync(drawingManifest, CreateManifest(drawing, sessionId, isDrawing: true), cancellationToken, overwrite: true);
+                }
+                persisted.Add(item);
+                continue;
+            }
             if (stored.PersistentSessionId != null)
             {
                 if (!string.Equals(stored.PersistentSessionId, sessionId, StringComparison.Ordinal)) throw new InvalidOperationException("Image attachment belongs to a different chat session.");
@@ -135,7 +160,7 @@ public sealed class ChatImageAttachmentService : IChatImageAttachmentService
             var manifestPath = Path.Combine(historyPath, $"{id}.json");
             File.Move(stored.Path, targetPath);
             var updated = stored with { Path = targetPath, PersistentSessionId = sessionId, ExpiresAt = DateTime.MaxValue };
-            var manifest = new PersistedAttachmentManifest(user.Id, sessionId, updated.FileName, updated.ContentType, updated.SizeBytes, Path.GetFileName(targetPath));
+            var manifest = CreateManifest(updated, sessionId, isDrawing: false);
             await WriteManifestAsync(manifestPath, manifest, cancellationToken);
             _attachments[id] = updated;
             persisted.Add(new ResolvedChatImageAttachment(ToDto(id, updated), targetPath));
@@ -146,8 +171,10 @@ public sealed class ChatImageAttachmentService : IChatImageAttachmentService
     public Task<ChatImageContent?> OpenTemporaryImageAsync(AuthenticatedUser user, string attachmentId, CancellationToken cancellationToken)
     {
         PruneExpired();
-        if (string.IsNullOrWhiteSpace(attachmentId) || !_attachments.TryGetValue(attachmentId, out var attachment) || attachment.PersistentSessionId != null || !string.Equals(attachment.UserId, user.Id, StringComparison.Ordinal) || !File.Exists(attachment.Path)) return Task.FromResult<ChatImageContent?>(null);
-        return Task.FromResult<ChatImageContent?>(new ChatImageContent(attachment.Path, attachment.ContentType));
+        if (string.IsNullOrWhiteSpace(attachmentId)) return Task.FromResult<ChatImageContent?>(null);
+        if (!_attachments.TryGetValue(attachmentId, out var attachment)) attachment = LoadDrawing(user, attachmentId);
+        return Task.FromResult(attachment == null || attachment.PersistentSessionId != null || attachment.UserId != user.Id || !File.Exists(attachment.Path)
+            ? null : new ChatImageContent(attachment.Path, attachment.ContentType));
     }
 
     public Task<ChatImageContent?> OpenPersistedImageAsync(AuthenticatedUser user, string sessionId, string attachmentId, CancellationToken cancellationToken)
@@ -188,33 +215,56 @@ public sealed class ChatImageAttachmentService : IChatImageAttachmentService
         {
             throw new InvalidOperationException("Chat session identifier is invalid.");
         }
-        var userHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(userId)))[..24].ToLowerInvariant();
-        return Path.Combine(RootPath, "history", userHash, normalizedSessionId);
+        return Path.Combine(RootPath, "history", UserDirectory(userId), normalizedSessionId);
     }
+
+    private static string UserDirectory(string userId)
+        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(userId)))[..24].ToLowerInvariant();
+
+    private string GetDrawingsPath(string userId) => Path.Combine(RootPath, "drawings", UserDirectory(userId));
 
     private StoredAttachment? LoadPersistedAttachment(AuthenticatedUser user, string sessionId, string attachmentId)
     {
-        if (string.IsNullOrWhiteSpace(attachmentId) || attachmentId.Length != 32 || attachmentId.Any(character => !Uri.IsHexDigit(character))) return null;
-        var historyPath = GetHistoryPath(user.Id, sessionId);
-        var manifestPath = Path.Combine(historyPath, $"{attachmentId}.json");
+        if (!IsAttachmentId(attachmentId)) return null;
+        return LoadManifest(user, GetHistoryPath(user.Id, sessionId), sessionId, attachmentId);
+    }
+
+    private StoredAttachment? LoadDrawing(AuthenticatedUser user, string attachmentId)
+        => IsAttachmentId(attachmentId) ? LoadManifest(user, GetDrawingsPath(user.Id), null, attachmentId) : null;
+
+    private static bool IsAttachmentId(string id) => id.Length == 32 && id.All(Uri.IsHexDigit);
+
+    private StoredAttachment? LoadManifest(AuthenticatedUser user, string directory, string? sessionId, string attachmentId)
+    {
+        var manifestPath = Path.Combine(directory, $"{attachmentId}.json");
         if (!File.Exists(manifestPath)) return null;
         try
         {
             var manifest = JsonSerializer.Deserialize<PersistedAttachmentManifest>(File.ReadAllText(manifestPath));
             if (manifest == null || !string.Equals(manifest.UserId, user.Id, StringComparison.Ordinal) || !string.Equals(manifest.SessionId, sessionId, StringComparison.Ordinal)) return null;
-            var path = Path.GetFullPath(Path.Combine(historyPath, manifest.StoredFileName));
-            if (!path.StartsWith(Path.GetFullPath(historyPath) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return null;
-            return new StoredAttachment(user.Id, path, manifest.FileName, manifest.ContentType, manifest.SizeBytes, DateTime.MaxValue, sessionId);
+            if (manifest.IsDrawing && sessionId != null) return LoadDrawing(user, attachmentId);
+            if (sessionId == null && !manifest.IsDrawing) return null;
+            var path = Path.GetFullPath(Path.Combine(directory, manifest.StoredFileName));
+            if (!path.StartsWith(Path.GetFullPath(directory) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return null;
+            return new StoredAttachment(user.Id, path, manifest.FileName, manifest.ContentType, manifest.SizeBytes, DateTime.MaxValue, sessionId, manifest.IsDrawing);
         }
         catch (IOException) { return null; }
         catch (JsonException) { return null; }
     }
 
-    private static async Task WriteManifestAsync(string manifestPath, PersistedAttachmentManifest manifest, CancellationToken cancellationToken)
+    private static PersistedAttachmentManifest CreateManifest(StoredAttachment attachment, string? sessionId, bool isDrawing)
+        => new(attachment.UserId, sessionId, attachment.FileName, attachment.ContentType, attachment.SizeBytes, Path.GetFileName(attachment.Path), isDrawing);
+
+    private static async Task WriteManifestAsync(string manifestPath, PersistedAttachmentManifest manifest, CancellationToken cancellationToken, bool overwrite = false)
     {
-        var tempPath = $"{manifestPath}.writing";
-        await File.WriteAllTextAsync(tempPath, JsonSerializer.Serialize(manifest), cancellationToken);
-        File.Move(tempPath, manifestPath);
+        var tempPath = $"{manifestPath}.{Guid.NewGuid():N}.writing";
+        try
+        {
+            await File.WriteAllTextAsync(tempPath, JsonSerializer.Serialize(manifest), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(tempPath, manifestPath, overwrite);
+        }
+        finally { TryDelete(tempPath); }
     }
 
     private long MaxImageBytes => Math.Clamp(_configuration.GetValue<long?>("ChatAttachments:MaxImageBytes") ?? 10L * 1024 * 1024, 1024 * 1024, 50L * 1024 * 1024);
@@ -259,7 +309,7 @@ public sealed class ChatImageAttachmentService : IChatImageAttachmentService
     }
 
     private static ChatImageAttachmentDto ToDto(string id, StoredAttachment attachment) => new() { Id = id, FileName = attachment.FileName, ContentType = attachment.ContentType, SizeBytes = attachment.SizeBytes };
-    private sealed record StoredAttachment(string UserId, string Path, string FileName, string ContentType, long SizeBytes, DateTime ExpiresAt, string? PersistentSessionId = null);
-    private sealed record PersistedAttachmentManifest(string UserId, string SessionId, string FileName, string ContentType, long SizeBytes, string StoredFileName);
+    private sealed record StoredAttachment(string UserId, string Path, string FileName, string ContentType, long SizeBytes, DateTime ExpiresAt, string? PersistentSessionId = null, bool IsDrawing = false);
+    private sealed record PersistedAttachmentManifest(string UserId, string? SessionId, string FileName, string ContentType, long SizeBytes, string StoredFileName, bool IsDrawing = false);
     private sealed record ImageFormat(string Extension, string ContentType);
 }

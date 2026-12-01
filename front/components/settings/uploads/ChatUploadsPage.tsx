@@ -58,7 +58,7 @@ function UploadLibraryPage({ admin }: { admin: boolean }) {
 
   const contentUrl = selected ? (admin ? adminChatUploadContentUrl(selected.id, selected.uploader_id || userId) : myChatUploadContentUrl(selected.id)) : "";
   return <section>
-    <SettingsPageHeader title={admin ? "上传管理" : "我的上传"} description={admin ? "按用户、类型或文件名筛选并只读查看聊天附件与服务端生成的文本提取。" : "查看在聊天中已发送并保存的图片、文档和文本提取；附件实际路径不会显示或写入聊天记录。"} action={null} />
+    <SettingsPageHeader title={admin ? "上传管理" : "我的上传"} description={admin ? "按用户、类型或文件名筛选并只读查看聊天附件与服务端生成的文本提取。" : "查看已保存的绘图、已发送的图片和文档，以及文档的文本提取。"} action={null} />
     {message && <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700">{message}</p>}
     <div className="mb-5 flex flex-wrap gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
       {admin && <select value={userId} onChange={(event) => setUserId(event.target.value)} className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm"><option value="">全部用户</option>{users.map((user) => <option key={user.id} value={user.id}>{user.username}</option>)}</select>}

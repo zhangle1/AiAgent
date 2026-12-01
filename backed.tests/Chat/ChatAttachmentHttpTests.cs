@@ -48,10 +48,11 @@ public sealed class ChatAttachmentHttpTests
             builder.Services.AddHttpContextAccessor();
             var auth = DispatchProxy.Create<IAuthService, KnowledgeWorkspaceTests.TeamAuth>();
             var images = new ChatImageAttachmentService(builder.Configuration, NullLogger<ChatImageAttachmentService>.Instance);
+            var library = new ChatUploadLibraryService(builder.Configuration);
             var parser = new DocumentParsingService(null!, NullLogger<DocumentParsingService>.Instance);
             var files = new ChatFileAttachmentService(builder.Configuration, parser, NullLogger<ChatFileAttachmentService>.Instance);
             builder.Services.AddSingleton(services => new ChatAppService(
-                services.GetRequiredService<IHttpContextAccessor>(), auth, null!, images, files, null!, null!));
+                services.GetRequiredService<IHttpContextAccessor>(), auth, null!, images, files, library, null!));
 
             await using var app = builder.Build();
             app.UseDeveloperExceptionPage();
@@ -90,6 +91,16 @@ public sealed class ChatAttachmentHttpTests
             var imageId = uploadedImage.RootElement.GetProperty("id").GetString();
             Assert.Equal(png, await http.GetByteArrayAsync($"/api/v1/chat/attachments/{imageId}/preview"));
 
+            using var drawing = await UploadAsync(http, "drawings", "草图.png", "image/png", png);
+            Assert.Equal(HttpStatusCode.OK, drawing.StatusCode);
+            using var uploadedDrawing = JsonDocument.Parse(await drawing.Content.ReadAsStringAsync());
+            var drawingId = uploadedDrawing.RootElement.GetProperty("id").GetString();
+            using var recentImages = JsonDocument.Parse(await http.GetStringAsync("/api/v1/chat/uploads/mine?kind=image"));
+            Assert.Equal(drawingId, Assert.Single(recentImages.RootElement.EnumerateArray()).GetProperty("id").GetString());
+            Assert.Equal(png, await http.GetByteArrayAsync($"/api/v1/chat/uploads/{drawingId}/content"));
+            using var invalidDrawing = await UploadAsync(http, "drawings", "not-png.png", "image/png", [0xff, 0xd8, 0xff]);
+            Assert.Equal(HttpStatusCode.BadRequest, invalidDrawing.StatusCode);
+
             using var invalidText = await UploadAsync(http, "files", "invalid.txt", "text/plain", [0xff, 0xff, 0xff]);
             Assert.Equal(HttpStatusCode.BadRequest, invalidText.StatusCode);
             using var invalidTextBody = JsonDocument.Parse(await invalidText.Content.ReadAsStringAsync());
@@ -99,7 +110,7 @@ public sealed class ChatAttachmentHttpTests
             using var invalidImage = await UploadAsync(http, "images", "invalid.png", "image/png", [1, 2, 3]);
             Assert.Equal(HttpStatusCode.BadRequest, invalidImage.StatusCode);
 
-            foreach (var (endpoint, name, contentType) in new[] { ("files", "empty.txt", "text/plain"), ("images", "empty.png", "image/png") })
+            foreach (var (endpoint, name, contentType) in new[] { ("files", "empty.txt", "text/plain"), ("images", "empty.png", "image/png"), ("drawings", "empty.png", "image/png") })
             {
                 using var empty = await UploadAsync(http, endpoint, name, contentType, []);
                 Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);

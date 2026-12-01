@@ -118,6 +118,17 @@ public sealed class ChatAppService : IDynamicApiController
         catch (InvalidOperationException ex) { return new BadRequestObjectResult(new { message = ex.Message }); }
     }
 
+    [HttpPost("attachments/drawings")]
+    [Consumes("multipart/form-data")]
+    public async Task<ActionResult<ChatImageAttachmentDto>> UploadDrawing(IFormFile? file, CancellationToken cancellationToken)
+    {
+        var user = await RequireUser(cancellationToken);
+        if (file is not { Length: > 0 }) return new BadRequestObjectResult(new { message = "Drawing file is empty." });
+
+        try { return await _attachments.SaveDrawingAsync(user, file, cancellationToken); }
+        catch (InvalidOperationException ex) { return new BadRequestObjectResult(new { message = ex.Message }); }
+    }
+
     [HttpPost("attachments/files")]
     [Consumes("multipart/form-data")]
     public async Task<ActionResult<ChatFileAttachmentDto>> UploadFile(IFormFile? file, CancellationToken cancellationToken)

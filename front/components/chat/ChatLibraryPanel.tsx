@@ -56,7 +56,10 @@ export function ChatLibraryPanel({ projectId, refreshToken, onInsert, onAttach, 
 
   const visible = useMemo(() => {
     const query = keyword.trim().toLowerCase();
-    return items.filter((item) => (source === "all" || item.source === source) && `${item.name} ${item.location}`.toLowerCase().includes(query));
+    return items.filter((item) => {
+      const matchesSource = source === "images" ? item.upload?.kind === "image" : source === "all" || item.source === source;
+      return matchesSource && `${item.name} ${item.location}`.toLowerCase().includes(query);
+    });
   }, [items, keyword, source]);
 
   async function act(item: ChatLibraryItem, action: "download" | "attach") {
@@ -88,8 +91,8 @@ export function ChatLibraryPanel({ projectId, refreshToken, onInsert, onAttach, 
     <div className="shrink-0 space-y-3 border-b border-slate-200 p-4">
       <div className="flex items-center justify-between"><div><h2 className="text-sm font-semibold text-slate-900">资料库</h2><p className="mt-1 text-[11px] leading-5 text-slate-500">我的上传与当前项目资料，最近更新优先</p></div><button type="button" disabled={loading} onClick={() => setRevision((value) => value + 1)} aria-label="刷新资料库" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-40"><RefreshCw size={15} className={loading ? "animate-spin" : ""}/></button></div>
       <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3"><Search size={14} className="text-slate-400"/><input aria-label="搜索资料库" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="搜索文件名或路径" className="h-9 min-w-0 flex-1 bg-transparent text-xs outline-none"/></label>
-      <div className="flex gap-2">{[["all", "全部"], ["upload", "我的上传"], ["project", "项目文件"]].map(([value, label]) => <button key={value} type="button" aria-pressed={source === value} onClick={() => setSource(value)} className={`rounded-full px-3 py-1.5 text-xs ${source === value ? "bg-blue-50 font-medium text-blue-700" : "text-slate-500 hover:bg-slate-50"}`}>{label}</button>)}</div>
-      <p className="text-[10px] leading-4 text-slate-400">包含项目中已保存的 HTML、文档等产物，排除代码及构建目录。上传显示最近 200 项已发送附件；聊天完成后自动刷新。</p>
+      <div className="flex flex-wrap gap-1">{[["all", "全部"], ["upload", "我的上传"], ["images", "最近保存的图片"], ["project", "项目文件"]].map(([value, label]) => <button key={value} type="button" aria-pressed={source === value} onClick={() => setSource(value)} className={`rounded-full px-2.5 py-1.5 text-xs ${source === value ? "bg-blue-50 font-medium text-blue-700" : "text-slate-500 hover:bg-slate-50"}`}>{label}</button>)}</div>
+      <p className="text-[10px] leading-4 text-slate-400">显示最近 200 项已发送附件或已保存绘图，以及当前项目中的文档。</p>
     </div>
     {error && <p role="alert" className="shrink-0 bg-rose-50 px-4 py-2 text-xs text-rose-700">{error}</p>}
     {notice && <p role="status" className="shrink-0 bg-blue-50 px-4 py-2 text-xs text-blue-700">{notice}</p>}

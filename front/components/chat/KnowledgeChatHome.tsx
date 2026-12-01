@@ -12,6 +12,7 @@ import { ChatCollaborationDialog } from "@/components/chat/ChatCollaborationDial
 import { formatOntologyContext, ontologyApi } from "@/lib/ontology-api";
 import type { OntologyAttachment, OntologyModel, OntologySummary } from "@/lib/ontology-types";
 import { ChatComposerMenu } from "@/components/chat/ChatComposerMenu";
+import { ChatDrawingDialog } from "@/components/chat/ChatDrawingDialog";
 import { ChatMessageNavigation } from "@/components/chat/ChatMessageNavigation";
 import type { ChatGoalRequest } from "@/lib/chat-goal-types";
 import { getChatClipboardFiles, isChatImageFile } from "@/lib/chat-clipboard";
@@ -21,7 +22,7 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Activity, ArrowUp, BookOpen, Bot, Braces, Check, ChevronDown, ChevronRight, Copy, Eye, FileCode2, FileText, FolderSearch, Globe2, ListTodo, Loader2, Menu, Mic, PanelRight, Plus, RefreshCw, Search, ShieldAlert, ShieldCheck, Sparkles, Square, Terminal, UserRound, X, ZoomIn, ZoomOut } from "lucide-react";
-import { chatImagePreviewUrl, deleteChatFile, deleteChatImage, persistedChatImageUrl, uploadChatFile, uploadChatImage, type ChatDebugTraceEvent, type ChatFileAttachment, type ChatImageAttachment, type ChatStreamEvent, type CodexSandboxMode } from "@/lib/chat-api";
+import { chatImagePreviewUrl, deleteChatFile, deleteChatImage, persistedChatImageUrl, uploadChatDrawing, uploadChatFile, uploadChatImage, type ChatDebugTraceEvent, type ChatFileAttachment, type ChatImageAttachment, type ChatStreamEvent, type CodexSandboxMode } from "@/lib/chat-api";
 import { ChatDeliveryQueue } from "./ChatDeliveryQueue";
 import { useChatStreams, type ChatStreamRecord } from "@/components/chat/ChatStreamProvider";
 import { ChatRetryNotice } from "@/components/chat/ChatRetryNotice";
@@ -330,6 +331,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   const [visualizationCommits, setVisualizationCommits] = useState<SelectedGitCommit[]>([]);
   const [composerExpanded, setComposerExpanded] = useState(false);
   const [composerMenuAnchor, setComposerMenuAnchor] = useState<HTMLButtonElement | null>(null);
+  const [openDrawingScope, setOpenDrawingScope] = useState<string | null>(null);
   const [goalActivation, setGoalActivation] = useState(0);
   const [collaborationOpen, setCollaborationOpen] = useState(false);
   useEffect(() => { setCollaborationOpen(false); }, [selectedProjectId, activeSessionId]);
@@ -393,6 +395,10 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   }, [knowledgeResourceNodes.length, knowledgeScopeItems]);
   // 嵌入式场景由宿主页面统一选择项目，发送时不能依赖异步状态同步。
   const effectiveProjectId = embedded && embeddedProjectLocked ? embeddedProjectId ?? null : selectedProjectId;
+  const drawingScope = JSON.stringify([effectiveProjectId, requestedSessionId, requestedNewSessionKey, activeSessionId]);
+  const currentDrawingScope = useRef(drawingScope);
+  currentDrawingScope.current = drawingScope;
+  useEffect(() => setOpenDrawingScope((current) => current === drawingScope ? current : null), [drawingScope]);
   const selectedProject = codeProjects.find((project) => project.id === effectiveProjectId) ?? null;
   const activeVisualizationCommits = visualizationCommits.filter((commit) => commit.project_id === effectiveProjectId);
   const canSubmitComposer = !uploadingImages && !uploadingFiles && Boolean(input.trim() || imageAttachments.length || documentAttachments.length
@@ -1283,6 +1289,28 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
     await latestSend.current(message);
   }
 
+  async function saveDrawing(file: File, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (imageAttachments.length >= 4) throw new Error("每轮最多添加 4 张图片。");
+    if (uploadingImages || uploadingFiles) throw new Error("请等待当前附件上传完成。");
+    setUploadingImages(true);
+    try {
+      const attachment = await uploadChatDrawing(file, signal);
+      if (signal.aborted || currentDrawingScope.current !== drawingScope) return;
+      setImageAttachments((current) => [...current, { ...attachment, previewUrl: chatImagePreviewUrl(attachment.id) }]);
+      setComposerExpanded(true);
+      setMarkdownDocumentsRefreshToken((current) => current + 1);
+    } finally {
+      setUploadingImages(false);
+    }
+  }
+
+  function closeDrawing() {
+    if (currentDrawingScope.current !== drawingScope) return;
+    setOpenDrawingScope(null);
+    requestAnimationFrame(() => activeComposerRef.current?.focus());
+  }
+
   async function addImages(files: File[]) {
     if (files.length === 0) return;
     if (selectedAgentId !== "codex") {
@@ -1668,7 +1696,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
               {skillMenuOpen && <ChatSkillPicker anchor={activeComposerRef.current} selectedIds={selectedSkills.map(skill => skill.id)} onDismiss={dismissSkillMenu} previewOpen={Boolean(previewSkill)} goalOption={showGoalOption ? { selected: Boolean(goalRequest), disabledReason: goalDisabledReason, onSelect: selectGoalCommand } : undefined} onProjects={openSkillProjectSearch} items={skillOptions} activeIndex={skillActiveIndex} onActiveIndexChange={setSkillActiveIndex} onSelect={skill => selectChatSkill(skill, true)} onPreview={setPreviewSkill} />}
               {designMode && <button type="button" className="rounded bg-violet-50 px-2 py-1 text-xs text-violet-700" onClick={() => setDesignMode(false)}>设计模式 · 点击退出</button>}
               {collaborationOpen && !embedded && <ChatCollaborationDialog projects={codeProjects} initialProjectId={effectiveProjectId} onClose={() => setCollaborationOpen(false)} onInsert={prompt => { setInput(current => current.trim() ? `${current}\n\n${prompt}` : prompt); setCollaborationOpen(false); requestAnimationFrame(() => activeComposerRef.current?.focus()); }} />}
-              {composerMenuAnchor && <ChatComposerMenu onCollaboration={embedded ? undefined : () => { setComposerMenuAnchor(null); setCollaborationOpen(true); }} anchor={composerMenuAnchor} onClose={() => setComposerMenuAnchor(null)} onDesign={embedded ? undefined : () => { setDesignMode(value => !value); setComposerMenuAnchor(null); openInspector("prototype"); }} designMode={designMode} filesEnabled={selectedAgentId === "codex"} onFiles={() => { setComposerMenuAnchor(null); fileInputRef.current?.click(); }} onSkills={embedded ? undefined : () => { openSkillPicker(composerMenuAnchor); setComposerMenuAnchor(null); }} onGoal={embedded ? undefined : () => { setComposerMenuAnchor(null); activeComposerRef.current?.focus(); setGoalActivation(value => value + 1); }} goalDisabledReason={goalDisabledReason} onVisualization={embedded ? undefined : () => { setComposerMenuAnchor(null); setVisualizationActivation(value => value + 1); }} />}
+              {composerMenuAnchor && <ChatComposerMenu onCollaboration={embedded ? undefined : () => { setComposerMenuAnchor(null); setCollaborationOpen(true); }} anchor={composerMenuAnchor} onClose={() => setComposerMenuAnchor(null)} onDrawing={embedded ? undefined : () => { setComposerMenuAnchor(null); setOpenDrawingScope(drawingScope); }} onDesign={embedded ? undefined : () => { setDesignMode(value => !value); setComposerMenuAnchor(null); openInspector("prototype"); }} designMode={designMode} filesEnabled={selectedAgentId === "codex"} onFiles={() => { setComposerMenuAnchor(null); fileInputRef.current?.click(); }} onSkills={embedded ? undefined : () => { openSkillPicker(composerMenuAnchor); setComposerMenuAnchor(null); }} onGoal={embedded ? undefined : () => { setComposerMenuAnchor(null); activeComposerRef.current?.focus(); setGoalActivation(value => value + 1); }} goalDisabledReason={goalDisabledReason} onVisualization={embedded ? undefined : () => { setComposerMenuAnchor(null); setVisualizationActivation(value => value + 1); }} />}
               {previewSkill && createPortal(<ChatSkillPreview skill={previewSkill} onClose={() => setPreviewSkill(null)} />, document.body)}
               {slashProjectCommand && !skillMenuOpen && (slashProjectCommand.kind === "documents" ? <MarkdownDocumentSlashMenu items={markdownDocumentOptions} loading={markdownDocumentLoading} hasProject={Boolean(selectedProjectId)} activeIndex={activeProjectReferenceIndex} onActiveIndexChange={setActiveProjectReferenceIndex} onSelect={insertMarkdownDocumentReference} /> : slashProjectCommand.kind === "prototypes" ? <PrototypeReferenceSlashMenu items={prototypeReferenceOptions} activeIndex={activeProjectReferenceIndex} onActiveIndexChange={setActiveProjectReferenceIndex} onSelect={insertPrototypeReference} /> : <ProjectReferenceSlashMenu items={projectReferenceOptions} loading={projectReferenceLoading} showDocumentCategory={slashProjectCommand.query.length === 0} activeIndex={activeProjectReferenceIndex} onActiveIndexChange={setActiveProjectReferenceIndex} onOpenDocuments={openMarkdownDocumentSearch} onSelect={insertProjectReference} />)}
               {!embedded && <>
@@ -1842,6 +1870,8 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
           </div>
         </section>
         <ChatInspectorPanel requestedPrototypeOutput={requestedPrototypeOutput} requestedPrototypeDocument={requestedPrototypeDocument} prototypeMessages={displayMessages.filter(message => message.role === "assistant" && message.status !== "streaming" && message.status !== "error" && message.status !== "stopped")} key={`${selectedProject?.id}:${activeSessionId}`} libraryScope={activeSessionId ?? ""} onAttachLibraryFile={attachLibraryFile} isOpen={rightPanelOpen} project={selectedProject} fileReference={fileReference} requestToken={inspectorRequestToken} requestedTab={requestedInspectorTab} requestedMarkdownDocument={requestedMarkdownDocument} requestedKnowledgeChapter={requestedKnowledgeChapter} requestedDocumentAttachment={requestedDocumentAttachment} refreshToken={markdownDocumentsRefreshToken} onInsertMarkdownReference={appendMarkdownDocumentReference} onPrepareAgentMarkdown={prefillAgentMarkdownPrompt} onAttachOntology={setOntologyAttachment} onOntologyModelChange={updateAttachedModel} onInsertOntologyContext={(text) => prefillAgentMarkdownPrompt(input.trim() ? `${input}\n\n${text}` : text)} onClose={() => setRightPanelOpen(false)} />
+        {openDrawingScope === drawingScope && <ChatDrawingDialog key={drawingScope} onClose={closeDrawing} onSave={saveDrawing}
+          attachmentFull={imageAttachments.length >= 4} imageNote={canAttachImages ? undefined : "发送此图片时，请选择已开启图片输入的 Codex 模型。"} />}
         {diagnosticDialogOpen && <ChatDiagnosticsDialog traces={storedDiagnostics} runs={agentRuns} loading={diagnosticsLoading} onClose={() => setDiagnosticDialogOpen(false)} />}
         {previewingImage && <ImageLightbox attachment={previewingImage} onClose={() => setPreviewingImage(null)} />}
       </div>
