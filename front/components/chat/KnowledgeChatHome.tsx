@@ -48,6 +48,14 @@ type InspectorTab = "preview" | "file" | "documents" | "chapter" | "uploads" | "
 
 type ChatImagePreview = ChatImageAttachment & { previewUrl: string };
 
+const ONTOLOGY_COMMAND_NAME = "/ontology";
+const ONTOLOGY_COMMAND = /^\s*\/on(?:tology)?(?=\s|$)/i;
+
+function isOntologyCommandPrefix(value: string) {
+  const command = value.trim().toLowerCase();
+  return command.startsWith("/on") && ONTOLOGY_COMMAND_NAME.startsWith(command);
+}
+
 type SlashProjectCommand = {
   start: number;
   end: number;
@@ -300,6 +308,8 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   const [readyTaskHandoff, setReadyTaskHandoff] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [ontologyAttachment, setOntologyAttachment] = useState<OntologyAttachment | null>(null);
+  const [databaseOntology, setDatabaseOntology] = useState(false);
+  const [ontologyNotice, setOntologyNotice] = useState("");
   const [readingOntology, setReadingOntology] = useState(false);
   const ontologyRequest = useRef<AbortController | null>(null);
   const [chatSkills, setChatSkills] = useState<ChatSkill[]>([]);
@@ -391,12 +401,27 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   useEffect(() => { if (requestedSessionId && requestedSessionId === pendingSessionIdRef.current) return; setSelectedSkills([]); setComposerMenuAnchor(null); setPreviewSkill(null); setSkillMenuDismissed(false); setSkillPickerRequested(false); setSlashProjectCommand(null); }, [effectiveProjectId, requestedSessionId, requestedNewSessionKey]);
   const skillOptions = filterChatSkills(chatSkills, slashProjectCommand?.query ?? "");
   const goalQuery = (slashProjectCommand?.query ?? "").toLocaleLowerCase();
+  const ontologyCommand = embedded ? null : ONTOLOGY_COMMAND.exec(input);
+  const ontologyCommandPrefix = !embedded && isOntologyCommandPrefix(input);
+  const showOntologyCommand = ontologyCommandPrefix && !skillMenuDismissed;
   const showGoalOption = !goalQuery || "goal".includes(goalQuery) || "目标".includes(goalQuery);
   const skillOptionCount = skillOptions.length + (showGoalOption ? 1 : 0);
-  const skillMenuOpen = !embedded && (skillPickerRequested || (!skillMenuDismissed && slashProjectCommand?.kind === "projects" && slashProjectCommand.start === 0));
+  const skillMenuOpen = !embedded && !ontologyCommand && !ontologyCommandPrefix && (skillPickerRequested || (!skillMenuDismissed && slashProjectCommand?.kind === "projects" && slashProjectCommand.start === 0));
   function dismissSkillMenu() {
     slashMenuDismissedRef.current = true;
     setSkillPickerRequested(false); setSkillMenuDismissed(true); setSlashProjectCommand(null);
+  }
+  function selectOntologyCommand() {
+    if (effectiveProjectId === null) {
+      setError(`请先选择项目，再使用 ${ONTOLOGY_COMMAND_NAME} 附带本体数据库。`);
+      return;
+    }
+    setInput("");
+    setDatabaseOntology(true);
+    setOntologyNotice("");
+    setError(null);
+    dismissSkillMenu();
+    focusComposerAt(0);
   }
   function openSkillPicker(button: HTMLButtonElement) {
     activeComposerRef.current = Array.from(button.closest("form")?.querySelectorAll<HTMLDivElement>("[contenteditable=true]") ?? [])
@@ -794,7 +819,8 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   }
 
   function syncSlashProjectCommand(value: string, cursor: number) {
-    const command = slashMenuDismissedRef.current ? null : findSlashProjectCommand(value, cursor, embedded && embeddedPrototypeFiles.length > 0);
+    const command = slashMenuDismissedRef.current || (!embedded && (ONTOLOGY_COMMAND.test(value) || isOntologyCommandPrefix(value)))
+      ? null : findSlashProjectCommand(value, cursor, embedded && embeddedPrototypeFiles.length > 0);
     setSlashProjectCommand(command);
     if (command) setActiveProjectReferenceIndex(0);
   }
@@ -823,6 +849,12 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
 
   function handleComposerKeyDown(event: React.KeyboardEvent<HTMLDivElement>, cursor: number) {
     if (event.nativeEvent.isComposing) return;
+    if (showOntologyCommand && event.key === "Escape") { event.preventDefault(); dismissSkillMenu(); return; }
+    if (showOntologyCommand && (event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
+      event.preventDefault();
+      selectOntologyCommand();
+      return;
+    }
     if (skillMenuOpen) {
       if (event.key === "Escape") { event.preventDefault(); dismissSkillMenu(); return; }
       if (skillOptionCount && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
@@ -1051,6 +1083,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
       ]);
       setInput("");
       setOntologyAttachment(null);
+      setDatabaseOntology(false);
       setSelectedSkills(skillsForTurn.filter((skill): skill is ChatSkill => "multi_turn" in skill && skill.multi_turn === true));
       dismissSkillMenu();
       setSlashProjectCommand(null);
@@ -1162,6 +1195,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   }, [readyTaskHandoff, requestedTemplateHandoff, requestedSessionId, loading, catalog, sending, input, selectedAgentId, codexModelPolicy, imageOcrPolicy, imageAttachments, selectedProjectId]);
 
   function updateAttachedModel(previous: OntologySummary, next: OntologyModel | null) {
+    if (databaseOntology || ontologyCommand) ontologyRequest.current?.abort();
     setOntologyAttachment(attachment => {
       if (!attachment || attachment.projectId !== effectiveProjectId ||
           !attachment.models.some(model => model.id === previous.id)) return attachment;
@@ -1178,38 +1212,65 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   const latestSend = useRef(sendMessage);
   latestSend.current = sendMessage;
   const ontologyDraft = useMemo(
-    () => ({ effectiveProjectId, activeSessionId, requestedSessionId, requestedNewSessionKey, input, ontologyAttachment }),
-    [effectiveProjectId, activeSessionId, requestedSessionId, requestedNewSessionKey, input, ontologyAttachment],
+    () => ({ effectiveProjectId, activeSessionId, requestedSessionId, requestedNewSessionKey, input, ontologyAttachment, databaseOntology }),
+    [effectiveProjectId, activeSessionId, requestedSessionId, requestedNewSessionKey, input, ontologyAttachment, databaseOntology],
   );
   const currentOntologyDraft = useRef(ontologyDraft);
   useLayoutEffect(() => { currentOntologyDraft.current = ontologyDraft; }, [ontologyDraft]);
   useEffect(() => {
     setOntologyAttachment(null);
+    setDatabaseOntology(false);
     return () => ontologyRequest.current?.abort();
   }, [effectiveProjectId, activeSessionId, requestedSessionId, requestedNewSessionKey]);
-  useEffect(() => () => ontologyRequest.current?.abort(), [input, ontologyAttachment]);
+  useEffect(() => () => ontologyRequest.current?.abort(), [input, ontologyAttachment, databaseOntology]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const query = input.trim();
+    if (ontologyRequest.current) return;
+    const useDatabaseOntology = databaseOntology || Boolean(ontologyCommand);
+    const query = input.slice(ontologyCommand?.[0].length ?? 0).trim();
+    if (showOntologyCommand || (ontologyCommand && !query)) { selectOntologyCommand(); return; }
+    if (useDatabaseOntology && effectiveProjectId === null) {
+      setError(`请先选择项目，再使用 ${ONTOLOGY_COMMAND_NAME} 附带本体数据库。`);
+      return;
+    }
+    setOntologyNotice("");
     // Keep empty submissions and embedded editors on their existing path.
     const hasSources = imageAttachments.length > 0 || documentAttachments.length > 0 || pendingMarkdownDocuments.length > 0 || pendingProjectReferences.length > 0 || activeVisualizationCommits.length > 0;
     const typedSkill = embedded ? undefined : skillCommand(query, chatSkills);
     if ((typedSkill || selectedSkills.length > 0) && visualizationType) { setError("技能与图形模式请择一使用，先移除技能或关闭图形模式。"); return; }
     let message = buildVisualizationMessage(query || (!embedded && visualizationType && hasSources ? "请梳理已选资料中的关键关系。" : ""), embedded ? null : visualizationType, activeVisualizationCommits);
-    if (ontologyRequest.current) return;
-    if (ontologyAttachment && ontologyAttachment.projectId === effectiveProjectId && query) {
+    const attachment = ontologyAttachment?.projectId === effectiveProjectId ? ontologyAttachment : null;
+    if (query && (useDatabaseOntology || attachment)) {
       const controller = new AbortController();
       ontologyRequest.current = controller;
       setReadingOntology(true);
       try {
-        const context = await Promise.all(ontologyAttachment.models.map(model =>
-          ontologyApi.lookup(ontologyAttachment.projectId, model.id, model.version, model.ids, ontologyAttachment.key, {
-            includeDatabasePasswords: ontologyAttachment.includeDatabasePasswords,
-            signal: controller.signal,
-          })));
+        let text: string;
+        let notice: string;
+        if (useDatabaseOntology && effectiveProjectId !== null) {
+          const context = await ontologyApi.databaseContext(effectiveProjectId, controller.signal);
+          text = context.text;
+          const unavailable = context.unavailable ? `，已跳过 ${context.unavailable} 个不可用连接` : "";
+          const limited = context.limited ? `，另有 ${context.limited} 个组件超出本轮上限` : "";
+          notice = context.included ? `已附带 ${context.included} 个可用数据库组件${unavailable}${limited}。`
+            : `本轮未附带本体数据库${unavailable}${limited}。`;
+        } else if (attachment) {
+          const parts = await Promise.all(attachment.models.map(model =>
+            ontologyApi.lookup(attachment.projectId, model.id, model.version, model.ids, attachment.key, {
+              includeDatabasePasswords: attachment.includeDatabasePasswords,
+              verifyDatabaseConnections: true,
+              signal: controller.signal,
+            })));
+          text = formatOntologyContext(parts);
+          const unavailable = parts.reduce((count, part) => count + (part.unavailable ?? 0), 0);
+          notice = unavailable ? `已跳过 ${unavailable} 个不可用数据库组件。` : "";
+        } else {
+          return;
+        }
         if (controller.signal.aborted || currentOntologyDraft.current !== ontologyDraft) return;
-        message += "\n\n" + formatOntologyContext(context);
+        if (text) message += "\n\n" + text;
+        setOntologyNotice(notice);
       } catch (ex) {
         if (!controller.signal.aborted && currentOntologyDraft.current === ontologyDraft) setError(ex instanceof Error ? ex.message : "本体查询失败");
         return;
@@ -1542,7 +1603,17 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
               }}
               className={`relative mt-auto shrink-0 rounded-[24px] border border-slate-200 bg-white/95 px-2 py-2 shadow-[0_18px_46px_rgba(15,23,42,0.12)] backdrop-blur-xl transition focus-within:border-blue-300 focus-within:shadow-[0_20px_52px_rgba(37,99,235,0.15)] lg:mb-4 lg:rounded-2xl lg:px-4 lg:py-3 ${composerExpanded ? "lg:rounded-2xl" : ""}`}
             >
-              {ontologyAttachment && ontologyAttachment.projectId === effectiveProjectId && <div className="mb-1 flex flex-wrap items-center gap-2 rounded-lg bg-blue-50 px-2 py-1 text-xs text-blue-800">
+              {showOntologyCommand && <div className="absolute bottom-full left-0 z-50 mb-2 w-72 max-w-full rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
+                <button type="button" className="flex w-full items-center gap-2 rounded-lg bg-blue-50 px-3 py-2 text-left text-sm text-blue-800 focus-visible:outline-blue-600" onMouseDown={event => event.preventDefault()} onClick={selectOntologyCommand}>
+                  <Braces size={16} aria-hidden="true" /> 附带项目本体数据库 <code className="ml-auto text-xs">{ONTOLOGY_COMMAND_NAME}</code>
+                </button>
+                <p className="px-3 py-1 text-xs text-slate-600">{effectiveProjectId === null ? "请先选择项目" : "发送时测试连接，附带可用组件"}</p>
+              </div>}
+              {databaseOntology && <div className="mb-1 flex flex-wrap items-center gap-2 rounded-lg bg-blue-50 px-2 py-1 text-xs text-blue-800">
+                <span>本轮本体数据库 · 发送时测试连接</span>
+                <button type="button" aria-label="移除本轮本体数据库" onClick={() => setDatabaseOntology(false)}>移除</button>
+              </div>}
+              {!databaseOntology && !ontologyCommand && ontologyAttachment && ontologyAttachment.projectId === effectiveProjectId && <div className="mb-1 flex flex-wrap items-center gap-2 rounded-lg bg-blue-50 px-2 py-1 text-xs text-blue-800">
                 <span>本轮本体 · {ontologyAttachment.models.map(model => model.name).join("、")}</span>
                 <input aria-label="本轮查询键值" className="max-w-44 rounded border px-2 py-1" placeholder="记录键值（可选）" value={ontologyAttachment.key} maxLength={256}
                   onChange={event => setOntologyAttachment({...ontologyAttachment,key:event.target.value})}/>
@@ -1552,8 +1623,8 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
                   </button>
                 )}
                 <button type="button" onClick={() => setOntologyAttachment(null)}>移除</button>
-                {readingOntology && <span role="status">正在读取查询来源…</span>}
               </div>}
+              {(readingOntology || ontologyNotice) && <p role="status" className="mb-1 px-2 text-xs text-slate-600">{readingOntology ? "正在检查本体数据库连接…" : ontologyNotice}</p>}
               {!embedded && <ChatGoalPanel key={`${effectiveProjectId}:${activeSessionId}:${selectedCodexModelId}`} sessionId={activeSessionId} enabled={!goalDisabledReason} sending={sending} onChange={setGoalRequest} activation={goalActivation} submission={goalSubmission} />}
               {!embedded && (selectedSkills.length > 0 || skillError) && <div className="flex flex-wrap items-center gap-2 px-1 py-1 text-xs">
                 {selectedSkills.map(skill => <span key={skill.id} className="inline-flex max-w-full items-center rounded-lg border border-blue-100 bg-blue-50 text-blue-700">

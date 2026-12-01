@@ -19,7 +19,7 @@ public sealed record OntologySource(string Id, string Label, OntologyConnection 
     string Relation = "", string KeyColumn = "", string ValueColumn = "", string? ProbeKey = null, string? Note = null);
 public sealed record StoredOntologySource(OntologySource Definition, string ProtectedPassword, DateTimeOffset CheckedAt);
 public sealed record SourceRequest(int Version, OntologySource Source, string? Password);
-public sealed record LookupRequest(int Version, string[] SourceIds, string? Key, bool IncludeDatabasePasswords = false);
+public sealed record LookupRequest(int Version, string[] SourceIds, string? Key, bool IncludeDatabasePasswords = false, bool VerifyDatabaseConnections = false);
 
 public sealed class OntologySources(OntologyStore store, IConfiguration config, IHttpClientFactory? clients = null)
 {
@@ -261,68 +261,71 @@ public sealed class OntologySources(OntologyStore store, IConfiguration config, 
         Encoder = JavaScriptEncoder.Create(UnicodeRanges.All)
     };
 
+    private const int MaxContextSources = 8;
+
+    private static bool IsDatabase(StoredOntologySource entry) =>
+        entry.Definition.Connection.Type is "sqlserver" or "mysql" or "postgresql" or "oracle" or "sqlite";
+
+    private async Task<DateTimeOffset?> ProbeDatabase(long project, StoredOntologySource entry, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            await Read(project, entry.Definition, store.ReadPassword(entry), null, token, connectionOnly: true);
+            return DateTimeOffset.UtcNow;
+        }
+        catch (Exception error) when (error is ArgumentException or System.Security.Cryptography.CryptographicException)
+        {
+            token.ThrowIfCancellationRequested();
+            return null;
+        }
+    }
+
+    public async Task<object> DatabaseContext(string user, long project, CancellationToken token)
+    {
+        var candidates = store.ListModels(user, project)
+            .OrderBy(model => model.Name, StringComparer.Ordinal).ThenBy(model => model.Id, StringComparer.Ordinal)
+            .SelectMany(model => model.Sources.Where(IsDatabase).Select(entry => (Model: model, Entry: entry)))
+            .ToArray();
+        var checkedSources = await Task.WhenAll(candidates.Take(MaxContextSources).Select(async candidate =>
+            (candidate.Model, candidate.Entry, VerifiedAt: await ProbeDatabase(project, candidate.Entry, token))));
+        token.ThrowIfCancellationRequested();
+        var usable = checkedSources.Where(source => source.VerifiedAt.HasValue).ToArray();
+        var models = usable.GroupBy(source => source.Model).Select(group =>
+        {
+            var modelRef = ModelReference(project, group.Key);
+            return CreateContext(modelRef, group.Key.Name, group.Select(source => DescribeSource(modelRef, source.Entry, source.VerifiedAt!.Value, false)).ToArray());
+        }).ToArray();
+        var text = models.Length switch
+        {
+            0 => "",
+            1 => JsonSerializer.Serialize(models[0], ContextJson),
+            _ => JsonSerializer.Serialize(models, ContextJson)
+        };
+        return new { text, included = usable.Length, unavailable = checkedSources.Length - usable.Length, limited = candidates.Length - checkedSources.Length };
+    }
+
     public async Task<object> Lookup(string user, long project, string id, LookupRequest request, CancellationToken token)
     {
         var model = store.Get(user, project, id);
         if (model.Version != request.Version) throw new InvalidOperationException("模型版本已变化，请重新加载。");
-        if (request.SourceIds == null || request.SourceIds.Length is < 1 or > 8 || request.Key?.Length > 256)
+        if (request.SourceIds == null || request.SourceIds.Length is < 1 or > MaxContextSources || request.Key?.Length > 256)
             throw new ArgumentException("请选择 1–8 个组件并核对查询键。");
 
-        var modelRef = $"ontology://{project}/{id}@{model.Version}";
+        var modelRef = ModelReference(project, model);
         var key = string.IsNullOrWhiteSpace(request.Key) ? null : request.Key.Trim();
+        var selected = request.SourceIds.Distinct().Select(sourceId => model.Sources.FirstOrDefault(s => s.Definition.Id == sourceId)
+            ?? throw new ArgumentException("组件已变更，请重新选择。")).ToArray();
+        var checkedSources = await Task.WhenAll(selected.Select(async entry => (Entry: entry, VerifiedAt:
+            request.VerifyDatabaseConnections && IsDatabase(entry) ? await ProbeDatabase(project, entry, token) : entry.CheckedAt)));
         var sources = new List<Dictionary<string, object?>>();
-        foreach (var sourceId in request.SourceIds.Distinct())
+        foreach (var (entry, verifiedAt) in checkedSources)
         {
-            var entry = model.Sources.FirstOrDefault(s => s.Definition.Id == sourceId) ?? throw new ArgumentException("组件已变更，请重新选择。");
+            if (!verifiedAt.HasValue) continue;
             var source = entry.Definition;
-            var sourceRef = $"{modelRef}#source-{source.Id}";
-            var driver = source.Connection.Type;
-            var item = new Dictionary<string, object?>
-            {
-                ["@id"] = sourceRef,
-                ["@type"] = driver switch
-                {
-                    "note" => "ModelNote",
-                    "http" => "HttpSource",
-                    _ => "DatabaseConnection"
-                },
-                ["label"] = source.Label
-            };
+            var item = DescribeSource(modelRef, entry, verifiedAt.Value, request.IncludeDatabasePasswords);
             sources.Add(item);
-            if (driver == "note")
-            {
-                item["description"] = source.Note;
-                continue;
-            }
-
-            item["verifiedAt"] = entry.CheckedAt;
-            if (driver != "http")
-            {
-                item["driver"] = driver;
-                if (driver == "sqlite")
-                {
-                    item["databaseAlias"] = source.Connection.Database;
-                }
-                else
-                {
-                    var connection = source.Connection;
-                    item["host"] = connection.Host;
-                    item["port"] = connection.Port;
-                    item[driver == "oracle" ? "serviceName" : "database"] = connection.Database;
-                    item["username"] = connection.Username;
-                    item["transport"] = driver == "oracle" ? "tcps" : "tls";
-                    if (driver == "sqlserver")
-                        item["trustServerCertificate"] = connection.TrustServerCertificate;
-                    var credential = new Dictionary<string, object?> { ["@id"] = $"{sourceRef}-credential" };
-                    if (request.IncludeDatabasePasswords)
-                        credential["password"] = store.ReadPassword(entry);
-                    item["credential"] = credential;
-                }
-            }
-
-            if (!HasMapping(source)) continue;
-            item["lookup"] = new { relation = source.Relation, keyColumn = source.KeyColumn, valueColumn = source.ValueColumn };
-            if (key != null)
+            if (key != null && source.Connection.Type != "note" && HasMapping(source))
             {
                 var result = await Read(project, source, store.ReadPassword(entry), key, token);
                 item["result"] = new Dictionary<string, object?>
@@ -333,7 +336,51 @@ public sealed class OntologySources(OntologyStore store, IConfiguration config, 
                 };
             }
         }
-        var context = new Dictionary<string, object?>
+        var text = sources.Count == 0 ? "" : JsonSerializer.Serialize(CreateContext(modelRef, model.Name, sources), ContextJson);
+        return new { text, version = model.Version, unavailable = checkedSources.Length - sources.Count };
+    }
+
+    private static string ModelReference(long project, OntologyModel model) => $"ontology://{project}/{model.Id}@{model.Version}";
+
+    private Dictionary<string, object?> DescribeSource(string modelRef, StoredOntologySource entry, DateTimeOffset verifiedAt, bool includePassword)
+    {
+        var source = entry.Definition;
+        var connection = source.Connection;
+        var driver = connection.Type;
+        var sourceRef = $"{modelRef}#source-{source.Id}";
+        var item = new Dictionary<string, object?>
+        {
+            ["@id"] = sourceRef,
+            ["@type"] = driver switch { "note" => "ModelNote", "http" => "HttpSource", _ => "DatabaseConnection" },
+            ["label"] = source.Label
+        };
+        if (driver == "note")
+        {
+            item["description"] = source.Note;
+            return item;
+        }
+
+        item["verifiedAt"] = verifiedAt;
+        if (driver != "http") item["driver"] = driver;
+        if (driver == "sqlite") item["databaseAlias"] = connection.Database;
+        else if (driver != "http")
+        {
+            item["host"] = connection.Host;
+            item["port"] = connection.Port;
+            item[driver == "oracle" ? "serviceName" : "database"] = connection.Database;
+            item["username"] = connection.Username;
+            item["transport"] = driver == "oracle" ? "tcps" : "tls";
+            if (driver == "sqlserver") item["trustServerCertificate"] = connection.TrustServerCertificate;
+            var credential = new Dictionary<string, object?> { ["@id"] = $"{sourceRef}-credential" };
+            if (includePassword) credential["password"] = store.ReadPassword(entry);
+            item["credential"] = credential;
+        }
+        if (HasMapping(source)) item["lookup"] = new { relation = source.Relation, keyColumn = source.KeyColumn, valueColumn = source.ValueColumn };
+        return item;
+    }
+
+    private static Dictionary<string, object?> CreateContext(string modelRef, string name, IReadOnlyList<Dictionary<string, object?>> sources) =>
+        new()
         {
             ["@context"] = new Dictionary<string, string>
             {
@@ -343,9 +390,7 @@ public sealed class OntologySources(OntologyStore store, IConfiguration config, 
             },
             ["@id"] = modelRef,
             ["@type"] = "OntologyModel",
-            ["label"] = model.Name,
+            ["label"] = name,
             ["sources"] = sources
         };
-        return new { text = JsonSerializer.Serialize(context, ContextJson), version = model.Version };
-    }
 }

@@ -112,6 +112,53 @@ public sealed class OntologyTests
         finally { root.Delete(true); }
     }
     [Fact]
+    public async Task DatabaseContextChecksSavedConnectionsAndOmitsUnavailableAndDatabaseFreeModels()
+    {
+        var root = Directory.CreateTempSubdirectory("ontology-context-");
+        try
+        {
+            var file = Path.Combine(root.FullName, "available.sqlite");
+            using (var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={file};Pooling=false")) db.Open();
+            var config = new Microsoft.Extensions.Configuration.ConfigurationManager();
+            config["Ontology:Projects:7:Sqlite:available"] = file;
+            config["Ontology:Projects:7:Sqlite:offline"] = Path.Combine(root.FullName, "missing.sqlite");
+            var store = new OntologyStore(new TestEnvironment(root.FullName), new EphemeralDataProtectionProvider());
+            var sources = new OntologySources(store, config);
+            var mixed = JsonSerializer.SerializeToElement(store.Create("alice", 7, "Mixed")).GetProperty("id").GetString()!;
+            var notes = JsonSerializer.SerializeToElement(store.Create("alice", 7, "Notes only")).GetProperty("id").GetString()!;
+            var savedAt = DateTimeOffset.UtcNow.AddDays(-1);
+            var available = new OntologySource(Guid.NewGuid().ToString("N"), "Available", new("sqlite", Database: "available"));
+            var offline = new OntologySource(Guid.NewGuid().ToString("N"), "Offline", new("sqlite", Database: "offline"));
+            var note = new OntologySource(Guid.NewGuid().ToString("N"), "Note", new("note"), Note: "Notes only");
+            store.SaveSource("alice", 7, mixed, 1, available, "", savedAt);
+            store.SaveSource("alice", 7, mixed, 2, offline, "", savedAt);
+            store.SaveSource("alice", 7, notes, 1, note, "", savedAt);
+
+            var result = JsonSerializer.SerializeToElement(await sources.DatabaseContext("alice", 7, default));
+            Assert.Equal(1, result.GetProperty("included").GetInt32());
+            Assert.Equal(1, result.GetProperty("unavailable").GetInt32());
+            using var context = JsonDocument.Parse(result.GetProperty("text").GetString()!);
+            Assert.Equal("Mixed", context.RootElement.GetProperty("label").GetString());
+            var component = Assert.Single(context.RootElement.GetProperty("sources").EnumerateArray());
+            Assert.Equal("Available", component.GetProperty("label").GetString());
+            Assert.True(component.GetProperty("verifiedAt").GetDateTimeOffset() > savedAt);
+            Assert.DoesNotContain(file, result.GetProperty("text").GetString());
+
+            var manual = JsonSerializer.SerializeToElement(await sources.Lookup("alice", 7, mixed, new(3, [offline.Id], null, VerifyDatabaseConnections: true), default));
+            Assert.Equal("", manual.GetProperty("text").GetString());
+            Assert.Equal(1, manual.GetProperty("unavailable").GetInt32());
+            File.Delete(file);
+            var noUsable = JsonSerializer.SerializeToElement(await sources.DatabaseContext("alice", 7, default));
+            Assert.Equal("", noUsable.GetProperty("text").GetString());
+            Assert.Equal(2, noUsable.GetProperty("unavailable").GetInt32());
+            var otherUser = JsonSerializer.SerializeToElement(await sources.DatabaseContext("bob", 7, default));
+            Assert.Equal("", otherUser.GetProperty("text").GetString());
+            Assert.Equal(0, otherUser.GetProperty("unavailable").GetInt32());
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public void GraphRejectsCyclesUnknownPluginsAndDanglingReferences()
     {
         var nodes = new List<OntologyNode> { new("a", "source", "MES"), new("b", "output", "Chat") };

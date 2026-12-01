@@ -12,6 +12,8 @@ await mkdir(artifacts, { recursive: true });
 const browser = await chromium.launch({ headless: true, channel: "msedge" });
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
 const errors = []; const sent = []; const pastedUploads = []; let uploads = 0; let goalState = null;
+const ontologyContext = { "@type": "OntologyModel", sources: [{ "@type": "DatabaseConnection", label: "Available" }] };
+let ontologyChecks = 0;
 page.on("pageerror", error => errors.push(error.message));
 await page.addInitScript(() => localStorage.setItem("aiagent.frontend-onboarding.completed", "true"));
 await page.route("**/api/**", async route => {
@@ -26,6 +28,12 @@ await page.route("**/api/**", async route => {
   else if (name.endsWith("/agent-providers/environments")) body = [{ id: "codex", name: "Codex", installed: true, chat_supported: true, protocol: "app-server", command: "fixture", message: "" }];
   else if (name.endsWith("/codex-model-policy")) body = { models: [{ id: "fixture", name: "Fixture Codex", description: "", profile_name: null, supports_reasoning_effort: false, reasoning_efforts: [], is_builtin: true, image_input: "native" }], allowed_model_ids: ["fixture"], default_model_id: "fixture", allow_chat_model_override: true, allowed_reasoning_efforts: [], default_reasoning_effort: "", profile_models: [] };
   else if (name.endsWith("/image-ocr-policy")) body = { enabled: false, native_image_input_enabled: true };
+  else if (name === "/api/v1/ontology/11/database-context") {
+    assert.equal(route.request().method(), "POST");
+    body = ++ontologyChecks === 1
+      ? { text: JSON.stringify(ontologyContext), included: 1, unavailable: 1, limited: 0 }
+      : { text: "", included: 0, unavailable: 0, limited: 0 };
+  }
   else if (name === "/api/v1/code-repositories/projects") body = [{ id: 11, name: "fixture", display_name: "测试项目", root_path: "fixture", repositories: [], repository_count: 0 }];
   else if (name.endsWith("/git/status")) body = { project_id: 11, repositories: [], state: "ready", message: "" };
   else if (name === "/api/v1/code-runtime/projects/11") body = { project_id: 11, profiles: [], runs: [] };
@@ -51,7 +59,7 @@ await page.route("**/api/**", async route => {
 await page.routeWebSocket("**/api/v1/chat/ws", socket => socket.onMessage(message => {
   const request=JSON.parse(String(message)); sent.push(request);
   if(request.goal) goalState={id:"fixture-goal",objective:request.goal.objective,status:"complete",tokensUsed:19649,timeUsedSeconds:11,version:2,running:false,stopReason:null,tokenBudget:10000000};
-  socket.send(JSON.stringify({ type: "content", content: "合成响应" }));
+  socket.send(JSON.stringify({ type: "content", content: request.message === "继续提问" ? "空本体照常回复" : "合成响应" }));
   socket.send(JSON.stringify({ type: "completed" }));
 }));
 const base = process.env.CHAT_TEST_URL ?? "http://127.0.0.1:3782/chat";
@@ -163,7 +171,34 @@ try {
     clipboardFiles.map(([name, , bytes]) => ({ name, bytes, isImage: name.endsWith(".png") })).sort((a, b) => a.name.localeCompare(b.name)));
   assert.equal(await input.innerText(), "原草稿");
 
+  await page.goto(`${base}?project=11&new=ontology`);
+  await editor().waitFor();
+  const beforeOntology = sent.length;
+  await editor().fill("/on");
+  await page.getByRole("button", { name: "附带项目本体数据库 /ontology", exact: true }).waitFor();
+  await editor().press("Enter");
+  await page.getByRole("button", { name: "移除本轮本体数据库" }).waitFor();
+  assert.equal(ontologyChecks, 0);
+  assert.equal(sent.length, beforeOntology);
+  await editor().fill("检查数据库");
+  await editor().press("Enter");
+  await page.getByRole("status").filter({ hasText: "已附带 1 个可用数据库组件，已跳过 1 个不可用连接" }).waitFor();
+  await page.getByText("合成响应", { exact: true }).waitFor();
+  assert.equal(sent.at(-1).message, `检查数据库\n\n${JSON.stringify(ontologyContext)}`);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await editor().fill("/onto");
+  const ontologyOption = page.getByRole("button", { name: "附带项目本体数据库 /ontology", exact: true });
+  const ontologyBounds = await ontologyOption.boundingBox();
+  assert.ok(ontologyBounds && ontologyBounds.x >= 0 && ontologyBounds.x + ontologyBounds.width <= 390);
+  await editor().fill("/ontology 继续提问");
+  await editor().press("Enter");
+  await page.getByRole("status").filter({ hasText: "本轮未附带本体数据库" }).waitFor();
+  await page.getByText("空本体照常回复", { exact: true }).waitFor();
+  assert.equal(ontologyChecks, 2);
+  assert.equal(sent.at(-1).message, "继续提问");
+
   assert.deepEqual(errors, []);
-  console.log(`Passed: Ctrl+V file routing, byte preservation and empty-file handling, compact plus menu, disabled goal explanation, Escape/focus, goal via plus and Chinese/English slash, server-configured budget omitted from sent request, file chooser/upload, skill menu, visualization dialog, one-shot goal clearing, completed goal hidden and deleted in dialog, next ordinary request has no goal, no implicit sends, desktop/mobile layout. Screenshots: ${artifacts}`);
+  console.log(`Passed: Ctrl+V file routing, byte preservation and empty-file handling, compact plus menu, disabled goal explanation, Escape/focus, goal via plus and Chinese/English slash, server-configured budget omitted from sent request, file chooser/upload, skill menu, visualization dialog, one-shot goal clearing, completed goal hidden and deleted in dialog, next ordinary request has no goal, no implicit sends, /ontology suggestion, /on alias, empty ontology context and desktop/mobile layout. Screenshots: ${artifacts}`);
 } catch (error) { await page.screenshot({ path: path.join(artifacts, "failure.png") }); throw error; }
 finally { await browser.close(); }

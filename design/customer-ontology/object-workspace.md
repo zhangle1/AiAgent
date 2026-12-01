@@ -8,6 +8,8 @@
 
 密码默认通过凭据引用表达。选择「本轮附带数据库密码」并挂载后，发送时由服务端解析所选网络数据库的密码，随消息发送给当前 AI 并保存在聊天记录中。普通预览和填入草稿仍使用凭据引用。
 
+在普通聊天里输入 `/on`，候选项会显示完整命令 `/ontology`。按 Enter 或 Tab 为本轮挂载当前项目的数据库组件，也可直接发送 `/ontology 你的问题` 或 `/on 你的问题`。发送时服务端按模型名称和 ID 排序，最多探测前八个已保存的数据库组件。只读连接测试通过后才生成 JSON-LD，跳过不可用连接和没有可用数据库的模型。快捷方式使用凭据引用。没有可用组件时照常发送原问题，并显示跳过结果。手动选中的数据库组件在预览和发送时也会重新测试。
+
 ## 数据库连接测试与项目目标
 
 新增网络数据库时，默认可以在面板直接填写公网 IP、端口、库名和账号，点击「测试连接」，成功后保存。域名和内网数据库通过项目目标清单接入。项目显式配置 `Targets` 时，测试、保存和读取都限定为该清单中的目标。
@@ -49,5 +51,7 @@ Oracle 使用 TCPS，默认端口为 2484，可按监听器配置修改。填写
 | DELETE ?version={version} | 删除指定版本的模型 |
 | POST /sources/test | 接收 version、source、password，测试成功返回 checkedAt |
 | PUT /sources | 接收同一请求结构，重新测试、保存并返回新版本模型 |
-| POST /lookup | 接收 version、sourceIds、key 和可选的 includeDatabasePasswords，返回 JSON-LD 文本与 version |
+| POST /lookup | 接收 version、sourceIds、key，以及可选的 includeDatabasePasswords 和 verifyDatabaseConnections，返回 JSON-LD 文本、version 与不可用数据库组件数 |
 | DELETE /sources/{sourceId}?version={version} | 从模型移除组件及其凭据 |
+
+`POST /api/v1/ontology/{projectId}/database-context` 按当前用户和项目查找已保存的组件，返回本次探测通过的 JSON-LD 文本，以及附带、不可用和超出上限的组件数。

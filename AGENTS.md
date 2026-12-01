@@ -230,4 +230,6 @@ front (Next.js) → /api rewrite → backed (.NET 9 API)
 
 对象画布使用 ObjectModelWorkspace 和 OntologySources。测试、保存和按键读取均在服务端按用户、项目、目标清单和模型版本校验；连接配置使用 JSON-LD，普通挂载只包含凭据引用。用户勾选附带数据库密码时，发送接口可解析本轮选中连接的密码，页面须说明其进入消息和聊天记录。勾选的模型仅作用于本轮，重试沿用已发送证据。目标配置及接口见 design/customer-ontology/object-workspace.md。
 
+普通聊天本体命令显示为 `/ontology`，兼容 `/on` 简写。发送时按当前用户和项目探测最多八个已保存的数据库组件，仅将通过只读连接测试的组件组装为 JSON-LD，过滤空模型。快捷入口只带凭据引用。手动预览和挂载发送也会测试选中的数据库组件。编辑草稿、切换项目或会话时取消在途探测并丢弃迟到结果。
+
 聊天原型设计通过输入区「+」显式组合普通聊天提示，不改变工具权限或目标协议；切换会话／项目清除模式。`ChatPrototypePanel` 只提取非流式、非失败消息的完整 fenced HTML，项目文件复用授权文档解析和下载接口，迟到读取取消。预览 iframe 不授予脚本或同源权限；保存复用 design 阶段 prototype-html 模板与项目归属，注解使用 description。PSD 复用现有静态导出，修改的是 HTML 来源，不能标为任意 PSD 图层编辑器。见 docs/chat-prototype-design.md。

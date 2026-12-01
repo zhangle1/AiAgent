@@ -76,10 +76,11 @@ public sealed class OntologyStore(IHostEnvironment environment, IDataProtectionP
             return View(model);
         }
     }
-    public object List(string user, long project)
+    internal OntologyModel[] ListModels(string user, long project)
     {
-        lock (gate) { var directory = DirectoryFor(user, project); return Directory.Exists(directory) ? Directory.GetFiles(directory, "*.json").Select(Read).Select(m => new { id = m.Id, name = m.Name, version = m.Version }).ToArray() : []; }
+        lock (gate) { var directory = DirectoryFor(user, project); return Directory.Exists(directory) ? Directory.GetFiles(directory, "*.json").Select(Read).ToArray() : []; }
     }
+    public object List(string user, long project) => ListModels(user, project).Select(m => new { id = m.Id, name = m.Name, version = m.Version }).ToArray();
     public OntologyModel Get(string user, long project, string id)
     {
         lock (gate) { var file = FileFor(user, project, id); if (!File.Exists(file)) throw new KeyNotFoundException("模型不存在。"); return Read(file); }

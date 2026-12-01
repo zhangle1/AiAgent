@@ -576,11 +576,15 @@ function ModelProject({
                   setPreview("");
                   const parts = await Promise.all(
                     Object.entries(selected).map(([id, s]) =>
-                      ontologyApi.lookup(projectId, id, s.version, s.ids, key),
+                      ontologyApi.lookup(projectId, id, s.version, s.ids, key, { verifyDatabaseConnections: true }),
                     ),
                   );
-                  return formatOntologyContext(parts);
-                }, setPreview)
+                   return parts;
+                 }, parts => {
+                   setPreview(formatOntologyContext(parts));
+                   const unavailable = parts.reduce((count, part) => count + (part.unavailable ?? 0), 0);
+                   if (unavailable) setError(`已跳过 ${unavailable} 个不可用数据库组件。`);
+                 })
               }
             >
               {key.trim() ? "查询并预览" : "预览 JSON-LD"}

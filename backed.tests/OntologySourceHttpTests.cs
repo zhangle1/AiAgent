@@ -100,6 +100,18 @@ public sealed class OntologySourceHttpTests
             Assert.DoesNotContain("fixture-only-credential", connectionText);
             Assert.DoesNotContain("ready", connectionText);
 
+            using var shortcut = await client.PostAsync("/api/v1/ontology/43/database-context", null);
+            shortcut.EnsureSuccessStatusCode();
+            Assert.True(shortcut.Headers.CacheControl?.NoStore);
+            var shortcutResult = await shortcut.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(1, shortcutResult.GetProperty("included").GetInt32());
+            var shortcutText = shortcutResult.GetProperty("text").GetString()!;
+            Assert.Contains("DatabaseConnection", shortcutText);
+            Assert.DoesNotContain("fixture-only-credential", shortcutText);
+            Assert.DoesNotContain("ready", shortcutText);
+            using var forbiddenShortcut = await client.PostAsync("/api/v1/ontology/44/database-context", null);
+            Assert.Equal(System.Net.HttpStatusCode.Forbidden, forbiddenShortcut.StatusCode);
+
             const string fixturePassword = "fixture-sql-password";
             var sqlServer = new OntologySource(Guid.NewGuid().ToString("N"), "MES", new(
                 "sqlserver", "db.example.invalid", 1888, "mes_demo", "reader", TrustServerCertificate: true));

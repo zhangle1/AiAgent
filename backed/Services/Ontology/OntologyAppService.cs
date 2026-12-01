@@ -39,6 +39,8 @@ public sealed class OntologyAppService(OntologyStore store, OntologySources sour
         RunAsync(projectId, user => sources.Verify(user, projectId, id, request, true, token), token);
     [HttpPost("models/{id}/lookup")] public Task<IActionResult> Lookup(long projectId, string id, [FromBody] LookupRequest request, CancellationToken token) =>
         RunAsync(projectId, user => sources.Lookup(user, projectId, id, request, token), token);
+    [HttpPost("database-context")] public Task<IActionResult> DatabaseContext(long projectId, CancellationToken token) =>
+        RunAsync(projectId, user => sources.DatabaseContext(user, projectId, token), token);
     [HttpDelete("models/{id}/sources/{sourceId}")] public Task<IActionResult> RemoveSource(long projectId, string id, string sourceId, [FromQuery] int version, CancellationToken token) =>
         Run(projectId, user => store.RemoveSource(user, projectId, id, sourceId, version), token);
     [HttpGet("models")] public Task<IActionResult> List(long projectId, CancellationToken token) => Run(projectId, user => store.List(user, projectId), token);
