@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Archive, Check, CheckSquare, ChevronDown, Code2, Edit3, Ellipsis, FolderGit2, GitBranch, LayoutDashboard, Library, ListTodo, LogOut, MessageSquare, Palette, PanelLeftClose, Pin, PinOff, Plus, Search, Settings, Wrench, X, type LucideIcon } from "lucide-react";
+import { Archive, Check, CheckSquare, ChevronDown, Code2, Edit3, Ellipsis, FolderGit2, GitBranch, LayoutDashboard, Library, ListTodo, LogOut, MessageSquare, MessageSquarePlus, Palette, PanelLeftClose, Pin, PinOff, Plus, Search, Settings, Wrench, X, type LucideIcon } from "lucide-react";
 import { useI18n } from "@/i18n/I18nProvider";
 import { getActiveChatSessions } from "@/lib/chat-api";
 import { logout } from "@/lib/auth-api";
@@ -289,6 +289,7 @@ export function AppSidebar({ compact = false, authStatus, resizeHandle }: { comp
         {chatActive && compact && <button type="button" onClick={() => setIssuePickerOpen(true)} className="grid h-10 w-full place-items-center rounded-xl text-blue-700 transition hover:bg-blue-50" title="处理码云任务" aria-label="处理码云任务"><CheckSquare size={17}/></button>}
         <div className="mt-3 w-full shrink-0 space-y-1 border-t border-slate-200 pt-2">
           <CodexQuotaButton />
+          <SidebarLink item={{ href: "/feedback", label: "反馈", icon: MessageSquarePlus }} active={isActive(pathname, "/feedback")} compact />
           <button type="button" onClick={() => setToolsOpen(true)} className="grid h-10 w-full place-items-center rounded-xl text-slate-600 transition hover:bg-white" title="工具与设置" aria-label="工具与设置"><Settings size={17}/></button>
           <div className="grid h-10 w-full place-items-center" tabIndex={0} title={`${userDisplayName}（${userSubtitle}）`} aria-label={`当前登录用户：${userDisplayName}，${userSubtitle}`}><span className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-100 text-xs font-semibold text-blue-700">{userInitial}</span></div>
           <button type="button" onClick={() => void logout().finally(() => window.location.assign("/login"))} className="grid h-9 w-full place-items-center rounded-xl text-slate-500 transition hover:bg-red-50 hover:text-red-600" title="退出登录" aria-label="退出登录"><LogOut size={16}/></button>

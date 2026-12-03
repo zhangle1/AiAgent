@@ -111,6 +111,7 @@ builder.Services.AddSingleton<AiAgent.Backend.Services.KunBuddy.ClientReleaseSer
 builder.Services.AddHttpClient("model-discovery").ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, AutomaticDecompression = System.Net.DecompressionMethods.All, ConnectTimeout = TimeSpan.FromSeconds(10) });
 builder.Services.AddHttpClient("kunbuddy-gateway").ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, AutomaticDecompression = System.Net.DecompressionMethods.All, ConnectTimeout = TimeSpan.FromSeconds(10) });
 builder.Services.AddSingleton<IAuthService, AuthService>();
+builder.Services.AddSingleton<AiAgent.Backend.Services.Feedback.FeedbackStore>();
 builder.Services.AddSingleton<IProjectAccessService, ProjectAccessService>();
 builder.Services.AddSingleton<IMemoryService, MemoryService>();
 builder.Services.AddSingleton<IMemoryCandidateService, MemoryCandidateService>();
