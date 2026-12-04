@@ -82,7 +82,7 @@ public sealed class ToolDispatcher : IToolDispatcher
 
             if (IsReadOnly(context) && IsWriteTool(tool.Name))
             {
-                outcome.Results.Add(ToolResult.Failed("This DingTalk group-agent turn is read-only. It cannot modify files, commit, or push."));
+                outcome.Results.Add(ToolResult.Failed("当前轮次使用只读模式，不能修改文件、提交或推送。"));
                 continue;
             }
 

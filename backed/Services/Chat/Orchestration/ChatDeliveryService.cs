@@ -64,6 +64,10 @@ public sealed class ChatDeliveryService(ISqlSugarClient database, IChatSessionSe
         var row = db.Queryable<AiChatDelivery>().InSingle(Key(user.Id, request.CommandId));
         if (row is null || row.SessionId != request.SessionId || row.Status != "queued") throw new ChatDeliveryException("只有尚未执行的排队消息可以恢复。");
         var saved = JsonSerializer.Deserialize<ChatCompleteRequest>(row.RequestJson, Json)!;
+        if (request.CanvasQueuedRecovery && (row.UserId != user.Id || row.CommandId != request.CommandId ||
+            saved.SessionId != request.SessionId || saved.CommandId != request.CommandId || saved.CodeProjectId != request.CodeProjectId ||
+            saved.DeliveryIntent != "queue" || saved.Goal != null || db.Queryable<AiChatCommand>().Any(command => command.Id == row.Id)))
+            throw new ChatDeliveryException("画布投递状态或原请求已变化，请核对原命令。");
         Authorize(user, saved);
         saved.ResumeQueued = true; saved.RuntimeUserId = user.Id; saved.RuntimeUsername = user.Username;
         return saved;
@@ -136,12 +140,15 @@ public sealed class ChatDeliveryService(ISqlSugarClient database, IChatSessionSe
                         Pending = SqlFunc.AggregateSum(SqlFunc.IIF(d.Status == "queued", 1, 0)),
                         Blocked = SqlFunc.AggregateMax(SqlFunc.IIF(d.Status == "uncertain" || (d.Status == "queued" && d.Held), 1, 0))
                     }).First();
-                if (queue?.Pending >= 100) throw new ChatDeliveryException("本会话最多保留 100 条待执行消息。");
                 var active = state.Active;
+                var canvasSteer = request.CanvasSteerTargetCommandId != null;
                 var native = active?.Control.Ready == true && (!needsPreparation || canPrepare) && CanSteer(active.Request, request);
-                if (native && codexPolicy is not null) _ = codexPolicy.ResolveModel(request.CodexModelId, request.CodexReasoningEffort);
+                if (canvasSteer && (!native || request.DeliveryIntent != "steer"))
+                    throw new ChatDeliveryException("目标轮次当前不能追加，请核对后选择排到下一轮。");
+                if (native && !canvasSteer && codexPolicy is not null) _ = codexPolicy.ResolveModel(request.CodexModelId, request.CodexReasoningEffort);
                 if ((active is not null || queue?.Pending > 0) && request.DeliveryIntent == "steer" && !native) throw new ChatDeliveryException("当前引擎、轮次或输入内容不支持原生追加，请选择排队继续。");
                 steer = active is not null && native && request.DeliveryIntent is "auto" or "steer";
+                if (!steer && queue?.Pending >= 100) throw new ChatDeliveryException("本会话最多保留 100 条待执行消息。");
                 var payload = JsonSerializer.Serialize(request, Json);
                 if (payload.Length > 2_000_000 || request.Message.Length > 200_000) throw new ChatDeliveryException("投递消息超过长度上限。");
                 var position = (queue?.LastPosition ?? 0) + 1;
@@ -431,11 +438,30 @@ public sealed class ChatDeliveryService(ISqlSugarClient database, IChatSessionSe
         return MarkdownHash(copy.ToJsonString());
     }
     private static string MarkdownHash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    internal async Task<bool> CanSteerCanvasAsync(AuthenticatedUser user, string sessionId, string targetCommandId, long? projectId, CancellationToken token)
+    {
+        Authorize(user, new() { SessionId = sessionId, CodeProjectId = projectId });
+        var state = State(user.Id, sessionId);
+        await state.Gate.WaitAsync(token);
+        try { return state.Active is { } active && active.Control.Ready && MatchesCanvasTarget(active.Request, sessionId, projectId, targetCommandId); }
+        finally { state.Gate.Release(); }
+    }
+
+    private static bool MatchesCanvasTarget(ChatCompleteRequest active, string? sessionId, long? projectId, string targetCommandId) =>
+        active.Agent == "codex" && active.Goal is null && active.SessionId == sessionId && active.CodeProjectId == projectId &&
+        active.CommandId == targetCommandId && targetCommandId.StartsWith(ChatCommandStore.CanvasCollaborationCommandPrefix, StringComparison.Ordinal);
+
     private static bool CanSteer(ChatCompleteRequest active, ChatCompleteRequest next)
-        => active.Agent == "codex" && next.Agent == "codex" && active.Goal is null && next.Goal is null
+    {
+        if (next.CanvasSteerTargetCommandId is { } target)
+            return next.Agent == "codex" && next.Goal is null && MatchesCanvasTarget(active, next.SessionId, next.CodeProjectId, target) &&
+                !next.HasBookSelection && next.AttachmentIds.Count == 0 && next.DocumentAttachmentIds.Count == 0;
+        return active.Agent == "codex" && next.Agent == "codex" && active.Goal is null && next.Goal is null
+            && active.CommandId?.StartsWith(ChatCommandStore.CanvasCollaborationCommandPrefix, StringComparison.Ordinal) != true
             && active.CodeProjectId == next.CodeProjectId && active.CodexModelId == next.CodexModelId && active.CodexReasoningEffort == next.CodexReasoningEffort && active.CodexSandboxMode == next.CodexSandboxMode
             && next.SkillInvocation is null && next.SkillInvocations.Count == 0
             && ContextKey(active) == ContextKey(next);
+    }
 
     private static string ContextKey(ChatCompleteRequest request) => CodexConversationContext.SelectionKey(request);
 }

@@ -3,10 +3,10 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { ArrowRight, CheckCircle2, ClipboardCheck, FileSearch, GitCommit, GitPullRequest, Loader2, RefreshCw, ShieldCheck, XCircle } from "lucide-react";
-import { approveCodeChangeSet, createCodeChangeSet, deliverCodeChangeSet, listCodeChangeSets, validateCodeChangeSet } from "@/lib/code-delivery-api";
+import { approveCodeChangeSet, createCodeChangeSet, deliverCodeChangeSet, getCodeDeliveryFileDiff, listCodeChangeSets, validateCodeChangeSet } from "@/lib/code-delivery-api";
 import type { CodeChangeSet } from "@/lib/code-delivery-types";
 import { getCodeProjects } from "@/lib/code-repository-api";
-import type { CodeProject } from "@/lib/code-repository-types";
+import type { CodeProject, GitWorkspaceDiff } from "@/lib/code-repository-types";
 
 type DeliveryStatus = { label: string; className: string };
 
@@ -42,6 +42,7 @@ export function CodeDeliveryPage() {
   const searchParams = useSearchParams();
   const initialProjectId = Number(searchParams.get("projectId") || 0);
   const taskId = Number(searchParams.get("taskId") || 0);
+  const changeSetId = Number(searchParams.get("changeSetId") || 0);
   const [projects, setProjects] = useState<CodeProject[]>([]);
   const [projectId, setProjectId] = useState(initialProjectId);
   const [changeSets, setChangeSets] = useState<CodeChangeSet[]>([]);
@@ -56,7 +57,7 @@ export function CodeDeliveryPage() {
     }
     setError("");
     try {
-      setChangeSets(await listCodeChangeSets(selectedProjectId, taskId || undefined));
+      setChangeSets(await listCodeChangeSets(selectedProjectId, taskId || undefined, selectedProjectId === initialProjectId ? changeSetId || undefined : undefined));
     } catch (value) {
       setError(message(value));
     }
@@ -74,7 +75,7 @@ export function CodeDeliveryPage() {
 
   useEffect(() => {
     if (projectId) void refreshChangeSets(projectId);
-  }, [projectId, taskId]);
+  }, [projectId, taskId, changeSetId]);
 
   const act = async (key: string, action: () => Promise<CodeChangeSet>) => {
     setBusy(key);
@@ -148,11 +149,63 @@ function ChangeSetCard({ row, busy, onValidate, onApprove, onReject, onDeliver }
   const status = statusMeta(row.status);
   const isBusy = Boolean(busy);
   const isCurrentRowBusy = busy.endsWith(`-${row.id}`);
-  const canValidate = ["draft", "validation_failed", "rejected", "delivery_failed"].includes(row.status || "draft");
+  const canvasSource = row.source === "work_canvas";
+  const canValidate = !canvasSource && ["draft", "validation_failed", "rejected", "delivery_failed"].includes(row.status || "draft");
+  const canDeliver = row.status === "approved" || (canvasSource && row.status === "delivery_failed");
   return <article className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-    <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="truncate font-semibold text-slate-900">{row.title || "AI 代码变更"}</h3><span className={`rounded-full px-2.5 py-1 text-xs font-medium ring-1 ${status.className}`}>{status.label}</span></div><p className="mt-2 break-all text-xs text-slate-500">变更集 #{row.id} · 提交说明：{row.commit_message || "未填写"} · 创建于 {time(row.created_at)}</p></div><div className="flex flex-wrap gap-2"><button type="button" disabled={isBusy || !canValidate} onClick={onValidate} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">重新校验</button><button type="button" disabled={isBusy || row.status !== "pending_approval"} onClick={onReject} className="rounded-lg border border-rose-200 px-3 py-2 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40">拒绝</button><button type="button" disabled={isBusy || row.status !== "pending_approval"} onClick={onApprove} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"><ShieldCheck size={14} />批准</button><button type="button" disabled={isBusy || row.status !== "approved"} onClick={onDeliver} className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"><GitCommit size={14} />提交并推送</button></div></div>
-    <div className="mt-4 rounded-xl bg-slate-50 px-3.5 py-3 text-sm leading-6 text-slate-600">{row.summary || row.error_summary || "等待生成变更快照。"}</div>
+    <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="truncate font-semibold text-slate-900">{row.title || "AI 代码变更"}</h3>
+          <span className={`rounded-full px-2.5 py-1 text-xs font-medium ring-1 ${status.className}`}>{status.label}</span>
+        </div>
+        <p className="mt-2 break-all text-xs text-slate-500">变更集 #{row.id} · 提交说明：{row.commit_message || "未填写"} · 创建于 {time(row.created_at)}</p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {!canvasSource && <button type="button" disabled={isBusy || !canValidate} onClick={onValidate} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">重新校验</button>}
+        <button type="button" disabled={isBusy || row.status !== "pending_approval"} onClick={onReject} className="rounded-lg border border-rose-200 px-3 py-2 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40">拒绝</button>
+        <button type="button" disabled={isBusy || row.status !== "pending_approval"} onClick={onApprove} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"><ShieldCheck size={14} />批准</button>
+        <button type="button" disabled={isBusy || !canDeliver} onClick={onDeliver} className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300">
+          <GitCommit size={14} />{canvasSource ? row.status === "delivery_failed" ? "重试推送" : "推送交付分支" : "提交并推送"}
+        </button>
+      </div>
+    </div>
+    <div className="mt-4 rounded-xl bg-slate-50 px-3.5 py-3 text-sm leading-6 text-slate-600">{row.summary || (!row.error_summary && "等待生成变更快照。")}</div>
+    {row.error_summary && <p role="alert" className="mt-2 text-sm text-rose-700">{row.error_summary}</p>}
     <div className="mt-4 grid gap-3 lg:grid-cols-2">{row.repositories.map((repository) => <section key={`${repository.repository_id}:${repository.repository_name}`} className="rounded-xl border border-slate-200 p-3.5"><div className="flex flex-wrap items-center justify-between gap-2"><p className="font-medium text-slate-800">{repository.display_name || repository.repository_name || "未命名仓库"}</p><span className="text-xs text-slate-500">{repository.branch || "未识别分支"}</span></div><p className="mt-1 text-xs text-slate-500">{repository.files.length} 个文件 · {repository.delivery_status || "等待交付"}{repository.commit_sha ? ` · ${repository.commit_sha.slice(0, 8)}` : ""}</p>{repository.files.length > 0 && <p className="mt-2 line-clamp-2 text-xs leading-5 text-slate-500">{repository.files.slice(0, 4).join(" · ")}</p>}<ul className="mt-3 space-y-1.5">{repository.checks.map((check) => <li key={check.name} className={`flex items-start gap-1.5 text-xs leading-5 ${check.passed ? "text-emerald-700" : "text-rose-700"}`}>{check.passed ? <CheckCircle2 className="mt-0.5 shrink-0" size={13} /> : <XCircle className="mt-0.5 shrink-0" size={13} />}<span><b>{check.name}</b>：{check.message}</span></li>)}</ul></section>)}</div>
+    {canvasSource && <CanvasDeliveryDiff id={row.id} files={row.repositories.flatMap(repository => repository.files)} />}
     {isCurrentRowBusy && <div className="mt-4 flex items-center gap-2 text-xs text-blue-700"><Loader2 className="animate-spin" size={14} />正在处理变更集，请勿重复提交。</div>}
   </article>;
+}
+
+function CanvasDeliveryDiff({ id, files }: { id: number; files: string[] }) {
+  const [file, setFile] = useState("");
+  const [result, setResult] = useState<{ file: string; diff?: GitWorkspaceDiff; error?: string }>();
+  useEffect(() => {
+    if (!file) return;
+    const request = new AbortController();
+    void getCodeDeliveryFileDiff(id, file, request.signal)
+      .then(diff => { if (!request.signal.aborted) setResult({ file, diff }); })
+      .catch(error => { if (!request.signal.aborted) setResult({ file, error: message(error) }); });
+    return () => request.abort();
+  }, [file, id]);
+
+  if (!files.length) return null;
+  const visible = result?.file === file ? result : undefined;
+  return <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+    <label className="flex flex-wrap items-center gap-2 text-slate-700">
+      审阅交付差异
+      <select value={file} onChange={event => { setFile(event.target.value); setResult(undefined); }}
+        className="max-w-full rounded-md border border-slate-200 bg-white px-2 py-1.5">
+        <option value="">选择文件</option>
+        {files.map(path => <option key={path} value={path}>{path}</option>)}
+      </select>
+    </label>
+    {file && !visible && <p role="status" className="mt-2">正在读取差异…</p>}
+    {visible?.error && <p role="alert" className="mt-2 text-rose-700">{visible.error}</p>}
+    {visible?.diff && <>
+      <pre className="mt-2 max-h-80 overflow-auto rounded-md border border-slate-200 bg-white p-3">{visible.diff.content || "无可显示的文本差异。"}</pre>
+      {visible.diff.is_truncated && <p className="mt-1">文件差异已截断。</p>}
+    </>}
+  </div>;
 }

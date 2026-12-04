@@ -22,6 +22,7 @@ public sealed class CodeChangeSetDto
     [JsonPropertyName("title")] public string? Title { get; set; }
     [JsonPropertyName("commit_message")] public string? CommitMessage { get; set; }
     [JsonPropertyName("status")] public string? Status { get; set; }
+    [JsonPropertyName("source")] public string? Source { get; set; }
     [JsonPropertyName("summary")] public string? Summary { get; set; }
     [JsonPropertyName("error_summary")] public string? ErrorSummary { get; set; }
     [JsonPropertyName("approved_by")] public string? ApprovedBy { get; set; }

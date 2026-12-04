@@ -7,6 +7,7 @@ using AiAgent.Backend.Entities.Chat;
 using AiAgent.Backend.Services.Chat.Agentic;
 using AiAgent.Backend.Services.Auth;
 using AiAgent.Backend.Services.Admin;
+using AiAgent.Backend.Services.WorkCanvas;
 using SqlSugar;
 
 namespace AiAgent.Backend.Services.Chat;
@@ -14,6 +15,7 @@ namespace AiAgent.Backend.Services.Chat;
 /// <summary>Durable at-most-once admission. Interrupted commands are never executed again.</summary>
 public sealed class ChatCommandStore(ISqlSugarClient database)
 {
+    internal const string CanvasCollaborationCommandPrefix = "canvas-collaboration-";
     private readonly ISqlSugarClient _database = database;
     private static readonly string InstanceId = Guid.NewGuid().ToString("N");
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -41,8 +43,9 @@ public sealed class ChatCommandStore(ISqlSugarClient database)
         return Hash(json.ToJsonString());
     }
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    internal static string Key(string userId, string commandId) => Hash(userId + ":" + commandId);
 
-    public Lease? Begin(ChatCompleteRequest request, AuthenticatedUser user)
+    public Lease? Begin(ChatCompleteRequest request, AuthenticatedUser user, IReadOnlyCollection<long>? materialProjectIds = null)
     {
         if (request.RecoverOnly && (request.Goal != null || string.IsNullOrWhiteSpace(request.CommandId)))
             throw new InvalidOperationException("Recovery requires an ordinary chat command ID.");
@@ -53,19 +56,25 @@ public sealed class ChatCommandStore(ISqlSugarClient database)
         var session = db.Queryable<AiChatSession>().First(x => x.Id == request.SessionId && x.UserId == user.Id && !x.IsDeleted);
         if (session == null || user.Id != request.RuntimeUserId)
             throw new UnauthorizedAccessException();
-        var id = Hash(request.RuntimeUserId + ":" + request.CommandId);
+        var id = Key(request.RuntimeUserId, request.CommandId);
         var row = db.Queryable<AiChatCommand>().InSingle(id);
         var projectIds = row == null
-            ? request.ProjectReferences.Select(x => x.ProjectId).Concat(new[] { request.CodeProjectId, session.CodeProjectId }.OfType<long>()).Distinct().ToArray()
+            ? request.ProjectReferences.Select(x => x.ProjectId).Concat(new[] { request.CodeProjectId, session.CodeProjectId }.OfType<long>())
+                .Concat(materialProjectIds ?? []).Distinct().ToArray()
             : JsonSerializer.Deserialize<long[]>(row.ProjectIdsJson ?? "[]")!;
         var access = new ProjectAccessService(db);
         if (projectIds.Any(projectId => !access.CanAccess(user, projectId))) throw new UnauthorizedAccessException();
         if (row == null && request.RecoverOnly) throw new InvalidOperationException("Command outcome unknown; automatic replay stopped.");
         var fingerprint = Fingerprint(request);
+        var trackCanvasStarts = request.CommandId.StartsWith(CanvasCollaborationCommandPrefix, StringComparison.Ordinal);
         if (row == null)
         {
-            row = new AiChatCommand { Id = id, SessionId = request.SessionId, Fingerprint = fingerprint, InstanceId = InstanceId, Status = "running", ProjectIdsJson = JsonSerializer.Serialize(projectIds) };
-            try { db.Insertable(row).ExecuteCommand(); return new Lease(this, row, true); }
+            row = new AiChatCommand
+            {
+                Id = id, SessionId = request.SessionId, Fingerprint = fingerprint, InstanceId = InstanceId, Status = "running",
+                ProjectIdsJson = JsonSerializer.Serialize(projectIds), ProviderStartCount = trackCanvasStarts ? 0 : null
+            };
+            try { db.Insertable(row).ExecuteCommand(); return new Lease(this, row, true, trackCanvasStarts); }
             catch
             {
                 // Only a verified winning row makes an insert failure a duplicate.
@@ -86,7 +95,7 @@ public sealed class ChatCommandStore(ISqlSugarClient database)
         return lease.Cancel();
     }
 
-    public sealed class Lease(ChatCommandStore store, AiChatCommand row, bool owner) : IDisposable
+    public sealed class Lease(ChatCommandStore store, AiChatCommand row, bool owner, bool trackCanvasStarts = false) : IDisposable
     {
         public bool IsOwner => owner;
         private bool terminal;
@@ -109,7 +118,8 @@ public sealed class ChatCommandStore(ISqlSugarClient database)
             using var db = store._database.CopyNew();
             var entry = new AiChatCommandEvent { CommandId = row.Id, PayloadJson = JsonSerializer.Serialize(value, JsonOptions) };
             var outcome = value.Type switch { "completed" => "completed", "cancelled" => "cancelled", "error" => "unknown", _ => null };
-            if (outcome == null) db.Insertable(entry).ExecuteCommand();
+            if (trackCanvasStarts && value.Type == "provider_request_started") AppendCanvasProviderStart(db, entry);
+            else if (outcome == null) db.Insertable(entry).ExecuteCommand();
             else
             {
                 // A reader observing a terminal command must also be able to read its final event.
@@ -125,6 +135,42 @@ public sealed class ChatCommandStore(ISqlSugarClient database)
             }
             if (Active.TryGetValue(row.Id, out var live)) live.Notify();
         }
+
+        private void AppendCanvasProviderStart(ISqlSugarClient db, AiChatCommandEvent entry)
+        {
+            long starts;
+            db.Ado.BeginTran();
+            try
+            {
+                var updated = db.Updateable<AiChatCommand>()
+                    .SetColumns(x => x.ProviderStartCount == SqlFunc.IsNull(x.ProviderStartCount, 0L) + 1)
+                    .Where(x => x.Id == row.Id).ExecuteCommand();
+                if (updated != 1) throw new InvalidOperationException("The chat command for this provider start is unavailable.");
+                starts = db.Queryable<AiChatCommand>().Where(x => x.Id == row.Id).Select(x => x.ProviderStartCount).First()!.Value;
+                if (starts == 1 && row.ProviderStartCount == null)
+                {
+                    // Commands created before this counter used the same journal to record starts.
+                    var historical = db.Queryable<AiChatCommandEvent>().Where(x => x.CommandId == row.Id &&
+                        x.PayloadJson != null && x.PayloadJson.Contains("\"provider_request_started\""))
+                        .Select(x => x.PayloadJson!).ToList().Count(IsProviderStart);
+                    starts += historical;
+                    if (historical != 0)
+                        db.Updateable<AiChatCommand>().SetColumns(x => x.ProviderStartCount == starts).Where(x => x.Id == row.Id).ExecuteCommand();
+                }
+                db.Insertable(entry).ExecuteCommand();
+                db.Ado.CommitTran();
+            }
+            catch { db.Ado.RollbackTran(); throw; }
+            row.ProviderStartCount = starts;
+            CanvasCollaborationMetrics.ProviderStarted(starts > 1);
+        }
+
+        private static bool IsProviderStart(string payload)
+        {
+            using var json = JsonDocument.Parse(payload);
+            return json.RootElement.TryGetProperty("type", out var type) && type.ValueEquals("provider_request_started");
+        }
+
         private void Finish(string status)
         {
             using var db = store._database.CopyNew();

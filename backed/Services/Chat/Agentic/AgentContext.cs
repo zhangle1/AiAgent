@@ -105,12 +105,15 @@ public sealed class AgentContext
         var knowledgeBaseNames = NormalizeNames(request.KnowledgeBaseNames, request.KnowledgeBaseName);
         var dashboardApplicationId = string.IsNullOrWhiteSpace(request.DashboardApplicationId) ? null : request.DashboardApplicationId.Trim();
         var knowledgeScopeUris = NormalizeScopes(request.KnowledgeScopeUris, request.KnowledgeScopeUri);
+        var mode = string.IsNullOrWhiteSpace(request.Mode) ? "chat" : request.Mode.Trim();
+        if (request.CommandId?.StartsWith(ChatCommandStore.CanvasCollaborationCommandPrefix, StringComparison.Ordinal) == true)
+            mode = "read_only";
         return new AgentContext
         {
             RuntimeUserId = request.RuntimeUserId ?? string.Empty,
             SessionId = string.IsNullOrWhiteSpace(request.SessionId) ? Guid.NewGuid().ToString("N") : request.SessionId.Trim(),
             UserMessage = (string.IsNullOrWhiteSpace(request.ServerPromptMessage) ? request.Message : request.ServerPromptMessage).Trim(),
-            Mode = string.IsNullOrWhiteSpace(request.Mode) ? "chat" : request.Mode.Trim(),
+            Mode = mode,
             KnowledgeBaseNames = knowledgeBaseNames,
             KnowledgeBaseName = knowledgeBaseNames.FirstOrDefault(),
             KnowledgeScopeUris = knowledgeScopeUris,

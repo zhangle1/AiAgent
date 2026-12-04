@@ -688,20 +688,20 @@ public sealed class ProjectPushService : IProjectPushService
     }
 }
 
-public sealed class ProjectPushHostedService : BackgroundService
+public sealed class ProjectPushHostedService(IProjectPushService pushes, IHostApplicationLifetime lifetime,
+    ILogger<ProjectPushHostedService> logger) : BackgroundService
 {
-    private readonly IProjectPushService _pushes;
-    private readonly ILogger<ProjectPushHostedService> _logger;
-    public ProjectPushHostedService(IProjectPushService pushes, ILogger<ProjectPushHostedService> logger) => (_pushes, _logger) = (pushes, logger);
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        BackendStartup.RunAfterListeningAsync(lifetime, RunAsync, stoppingToken);
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    private async Task RunAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
         while (!stoppingToken.IsCancellationRequested)
         {
-            try { await _pushes.ProcessPendingAsync(stoppingToken); }
+            try { await pushes.ProcessPendingAsync(stoppingToken); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception ex) { _logger.LogError(ex, "Project push worker failed."); }
+            catch (Exception ex) { logger.LogError(ex, "Project push worker failed."); }
             try { await timer.WaitForNextTickAsync(stoppingToken); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
         }

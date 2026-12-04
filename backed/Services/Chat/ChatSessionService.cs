@@ -173,7 +173,7 @@ public sealed class ChatSessionService : IChatSessionService
         if (string.IsNullOrWhiteSpace(request.SessionId)) return;
         var session = _db.Queryable<AiChatSession>().First(x => x.Id == request.SessionId && x.UserId == user.Id && !x.IsDeleted);
         if (session == null) return;
-        _db.Insertable(new AiChatMessage
+        var insert = _db.Insertable(new AiChatMessage
         {
             SessionId = session.Id,
             Role = "assistant",
@@ -198,7 +198,9 @@ public sealed class ChatSessionService : IChatSessionService
                         truncated = item.Truncated
                     }).ToList()
             })
-        }).ExecuteCommand();
+        });
+        if (string.IsNullOrWhiteSpace(request.CommandId)) insert.ExecuteCommand();
+        else request.SavedAssistantMessageId = insert.ExecuteReturnBigIdentity();
         _db.Updateable<AiChatSession>().SetColumns(x => x.UpdatedAt == DateTime.UtcNow).Where(x => x.Id == session.Id).ExecuteCommand();
         try
         {

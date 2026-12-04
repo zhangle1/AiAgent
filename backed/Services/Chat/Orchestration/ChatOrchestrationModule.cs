@@ -11,6 +11,8 @@ internal static class ChatOrchestrationModule
         services.AddSingleton<ChatRunFinalizer>();
         services.AddSingleton<ChatTurnExecutor>();
         services.AddSingleton<IChatDispatcher, ChatDispatcher>();
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<ChatDeliveryHealth>();
         services.AddSingleton<ChatDeliveryWorker>();
         services.AddHostedService(sp => sp.GetRequiredService<ChatDeliveryWorker>());
         return services;

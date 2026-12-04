@@ -122,23 +122,22 @@ public sealed class ProjectAutoGitUpdateService : IProjectAutoGitUpdateService
     }
 }
 
-public sealed class ProjectAutoGitUpdateHostedService : BackgroundService
+public sealed class ProjectAutoGitUpdateHostedService(IProjectAutoGitUpdateService updates, IHostApplicationLifetime lifetime,
+    ILogger<ProjectAutoGitUpdateHostedService> logger) : BackgroundService
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMinutes(5);
-    private readonly IProjectAutoGitUpdateService _updates;
-    private readonly ILogger<ProjectAutoGitUpdateHostedService> _logger;
 
-    public ProjectAutoGitUpdateHostedService(IProjectAutoGitUpdateService updates, ILogger<ProjectAutoGitUpdateHostedService> logger)
-        => (_updates, _logger) = (updates, logger);
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        BackendStartup.RunAfterListeningAsync(lifetime, RunAsync, stoppingToken);
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    private async Task RunAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(PollInterval);
         while (!stoppingToken.IsCancellationRequested)
         {
-            try { await _updates.RunDueProjectsAsync(stoppingToken); }
+            try { await updates.RunDueProjectsAsync(stoppingToken); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
-            catch (Exception ex) { _logger.LogError(ex, "Project automatic Git update scheduler failed."); }
+            catch (Exception ex) { logger.LogError(ex, "Project automatic Git update scheduler failed."); }
             try
             {
                 if (!await timer.WaitForNextTickAsync(stoppingToken)) return;

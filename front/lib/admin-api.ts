@@ -5,12 +5,25 @@ export type AdminUser = { id: string; username: string; alias?: string | null; r
 export type AdminSession = SessionSummary & { user_id: string; username: string };
 export type { AdminUsageReport } from "./admin-usage-types";
 import type { AdminUsageReport, AdminUsageFilters } from "./admin-usage-types";
+import type { AdminHealthSnapshot } from "./admin-health-types";
+
+export class AdminApiError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { cache: "no-store", ...init, headers: { "Content-Type": "application/json", ...init?.headers } });
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(typeof payload.message === "string" ? payload.message : `请求失败（HTTP ${response.status}）`);
+  if (!response.ok) throw new AdminApiError(typeof payload.message === "string" ? payload.message : `请求失败（HTTP ${response.status}）`, response.status);
   return payload as T;
+}
+
+export async function getAdminHealth(signal: AbortSignal) {
+  const snapshot = await request<AdminHealthSnapshot>("/api/v1/admin/health", { signal });
+  if (!snapshot?.sampled_at_utc || !snapshot.database || !snapshot.delivery || !snapshot.runtime) {
+    throw new Error("健康度接口返回了无效数据。");
+  }
+  return snapshot;
 }
 
 export function getAdminUsers() { return request<AdminUser[]>("/api/v1/admin/users"); }

@@ -12,6 +12,7 @@ public sealed class AiCodeChangeSet
     [SugarColumn(Length = 256, IsNullable = true)] public string? Title { get; set; }
     [SugarColumn(Length = 200, IsNullable = true)] public string? CommitMessage { get; set; }
     [SugarColumn(Length = 32, IsNullable = true)] public string? Status { get; set; }
+    [SugarColumn(Length = 32, IsNullable = true)] public string? Source { get; set; }
     [SugarColumn(ColumnDataType = "nvarchar(max)", IsNullable = true)] public string? Summary { get; set; }
     [SugarColumn(ColumnDataType = "nvarchar(max)", IsNullable = true)] public string? ErrorSummary { get; set; }
     [SugarColumn(Length = 64, IsNullable = true)] public string? ApprovedBy { get; set; }

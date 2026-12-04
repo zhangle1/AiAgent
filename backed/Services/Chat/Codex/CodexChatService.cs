@@ -1,4 +1,5 @@
 using AiAgent.Backend.Dtos.Chat;
+using AiAgent.Backend.Services.WorkCanvas;
 using AiAgent.Backend.Entities.Chat;
 using AiAgent.Backend.Entities.CodeRepository;
 using AiAgent.Backend.Services.Chat.Agentic;
@@ -32,20 +33,25 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
     private readonly IImageOcrService _imageOcr;
     private readonly ILogger<CodexChatService> _logger;
     private readonly ConcurrentDictionary<string, CodexRuntimeLease> _runtimeLeases = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _activeSessionsByUser = new(StringComparer.Ordinal);
+    private readonly ProviderSessionSlots _activeSessions;
     private readonly object _leaseSync = new();
     private readonly Timer _leaseReaper;
     private readonly TimeSpan _leaseTtl;
     private readonly TimeSpan _turnIdleTimeout;
     private readonly TimeSpan _turnTimeout;
     private readonly int _maxSessionsPerUser;
+    private readonly CanvasCollaborationWorkspaces? _canvasWorkspaces;
 
-    public CodexChatService(ISqlSugarClient db, IConfiguration configuration, ICodexModelPolicyService modelPolicy, IImageOcrService imageOcr, ILogger<CodexChatService>? logger = null)
+    public CodexChatService(ISqlSugarClient db, IConfiguration configuration, ICodexModelPolicyService modelPolicy, IImageOcrService imageOcr,
+        ILogger<CodexChatService>? logger = null, CanvasCollaborationWorkspaces? canvasWorkspaces = null,
+        AgentProviderSessionCapacity? providerCapacity = null)
     {
         _db = db;
         _configuration = configuration;
         _modelPolicy = modelPolicy;
         _imageOcr = imageOcr;
+        _canvasWorkspaces = canvasWorkspaces;
+        _activeSessions = providerCapacity?.Codex ?? new("Codex");
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<CodexChatService>.Instance;
         var configuredLeaseSeconds = int.TryParse(_configuration["Codex:RuntimeLeaseSeconds"], out var seconds)
             ? Math.Clamp(seconds, 30, 600)
@@ -59,11 +65,12 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
             : 1800;
         _turnIdleTimeout = TimeSpan.FromSeconds(Math.Min(configuredIdleTimeoutSeconds, configuredTurnTimeoutSeconds));
         _turnTimeout = TimeSpan.FromSeconds(configuredTurnTimeoutSeconds);
-        _maxSessionsPerUser = int.TryParse(_configuration["Codex:MaxSessionsPerUser"], out var configuredMaxSessions)
-            ? Math.Clamp(configuredMaxSessions, 1, 10)
-            : 10;
+        _maxSessionsPerUser = MaxSessionsPerUser(_configuration);
         _leaseReaper = new Timer(_ => ReapExpiredLeases(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
     }
+
+    internal static int MaxSessionsPerUser(IConfiguration configuration) =>
+        int.TryParse(configuration["Codex:MaxSessionsPerUser"], out var configured) ? Math.Clamp(configured, 1, 10) : 10;
 
     public async Task<ChatCompleteResponse> CompleteAsync(ChatCompleteRequest request, AgentStreamEventHandler? onEvent, CancellationToken cancellationToken)
     {
@@ -93,6 +100,18 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
     {
         await diagnostics.StepAsync("codex_model_resolution", ct: cancellationToken);
         if (string.IsNullOrWhiteSpace(request.Message)) throw new ArgumentException("Message is required.", nameof(request));
+        var canvasCommand = request.CommandId?.StartsWith(ChatCommandStore.CanvasCollaborationCommandPrefix, StringComparison.Ordinal) == true;
+        using var canvasSession = canvasCommand
+            ? await _activeSessions.AcquireCanvasAsync(request.RuntimeUserId, request.SessionId, _maxSessionsPerUser,
+                token => EmitAsync(onEvent, new AgentStreamEvent { Type = "provider_waiting" }, token),
+                () => CanvasCollaborationService.RequireProviderAdmission(_db, request), cancellationToken)
+            : null;
+        var isolatedWorkspace = canvasCommand ? _canvasWorkspaces?.ResolveForExecution(request) : request.MaintenanceWorkspacePath;
+        if (canvasCommand)
+        {
+            if (request.CodexSandboxMode == "workspace-write" && isolatedWorkspace == null) throw new UnauthorizedAccessException("已批准的隔离工作区不可用。");
+            request.CodexSandboxMode = isolatedWorkspace == null ? "read-only" : "workspace-write";
+        }
         var model = _modelPolicy.ResolveModel(request.CodexModelId, request.CodexReasoningEffort);
         if (request.Goal != null && (!_configuration.GetValue("Codex:GoalModeEnabled", true) || !string.IsNullOrWhiteSpace(model.ProfileName)))
             throw new InvalidOperationException("目标模式已关闭，或当前模型使用 exec Profile；请选择 Codex app-server 模型。");
@@ -103,10 +122,11 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
         diagnostics.Model(model, sandboxMode);
         await diagnostics.StepAsync("codex_model_resolution", "completed", cancellationToken);
         await diagnostics.StepAsync("codex_workspace", ct: cancellationToken);
-        var workspacePath = request.MaintenanceWorkspacePath ?? ResolveWorkspacePath(request.CodeProjectId);
+        var workspacePath = isolatedWorkspace ?? ResolveWorkspacePath(request.CodeProjectId);
         await diagnostics.StepAsync("codex_workspace", "completed", cancellationToken);
         await diagnostics.StepAsync("codex_session_acquire", ct: cancellationToken);
-        var activeSession = AcquireActiveSession(request.RuntimeUserId, request.SessionId);
+        using var activeSession = canvasCommand ? null : AcquireActiveSession(request.RuntimeUserId, request.SessionId);
+        CodexRuntimeLease? canvasLease = null;
 
         try
         {
@@ -127,7 +147,10 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
             diagnostics.Runtime(command, workspacePath, null, request.LocalImagePaths.Count);
             await diagnostics.StepAsync("codex_cli_resolve", "completed", cancellationToken);
             await diagnostics.StepAsync("codex_app_server_start", ct: cancellationToken);
-            var lease = GetLease(request.RuntimeUserId, request.ClientRuntimeId, command, workspacePath, model.Definition, sandboxMode);
+            // Distinct approved canvas attempts use distinct pools, even on the same project and model.
+            var lease = GetLease(request.RuntimeUserId, canvasCommand ? request.CommandId : request.ClientRuntimeId,
+                command, workspacePath, model.Definition, sandboxMode, canvasCommand);
+            if (canvasCommand) canvasLease = lease;
             await diagnostics.StepAsync("codex_app_server_start", "completed", cancellationToken);
             CodexRunState result;
             try
@@ -151,7 +174,7 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
 
             var modificationStatus = result.CompletedFiles.Count > 0 ? "completed_changed" : "completed_no_change";
             var answer = result.Answer.ToString().Trim();
-            if (answer.Length == 0)
+            if (!canvasCommand && answer.Length == 0)
             {
                 answer = result.CompletedFiles.Count > 0
                     ? $"Codex 已完成，并修改了 {result.CompletedFiles.Count} 个文件。"
@@ -159,7 +182,7 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
             }
 
             await diagnostics.StepAsync("codex_result", ct: cancellationToken);
-            answer = AppendModifiedFileLinks(answer, result.CompletedFiles);
+            if (answer.Length > 0) answer = AppendModifiedFileLinks(answer, result.CompletedFiles);
 
             await EmitAsync(onEvent, new AgentStreamEvent
             {
@@ -200,7 +223,7 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
         }
         finally
         {
-            activeSession.Dispose();
+            if (canvasLease != null) ReleaseCanvasLease(canvasLease);
         }
     }
 
@@ -220,15 +243,16 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
         _leaseReaper.Dispose();
         foreach (var lease in _runtimeLeases.Values) lease.Dispose();
         _runtimeLeases.Clear();
-        _activeSessionsByUser.Clear();
+        _activeSessions.Dispose();
     }
 
-    private CodexRuntimeLease GetLease(string? userId, string? clientRuntimeId, string command, string workspacePath, CodexModelDefinition model, string sandboxMode)
+    private CodexRuntimeLease GetLease(string? userId, string? clientRuntimeId, string command, string workspacePath,
+        CodexModelDefinition model, string sandboxMode, bool canvasAttempt = false)
     {
         var normalizedUserId = string.IsNullOrWhiteSpace(userId) ? throw new UnauthorizedAccessException() : userId.Trim();
         var normalizedRuntimeId = NormalizeRuntimeId(clientRuntimeId);
         var profileName = model.ProfileName ?? string.Empty;
-        var key = $"{normalizedUserId.Length}:{normalizedUserId}:{normalizedRuntimeId}:{workspacePath.Length}:{workspacePath}:{model.Id}:{profileName}:{sandboxMode}";
+        var key = $"{canvasAttempt}:{normalizedUserId.Length}:{normalizedUserId}:{normalizedRuntimeId}:{workspacePath.Length}:{workspacePath}:{model.Id}:{profileName}:{sandboxMode}";
         lock (_leaseSync)
         {
             RemoveExpiredLeasesUnsafe(DateTime.UtcNow);
@@ -238,30 +262,23 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
                 return existing;
             }
 
-            if (_runtimeLeases.Values.Count(lease => string.Equals(lease.UserId, normalizedUserId, StringComparison.Ordinal)) >= _maxSessionsPerUser)
+            // Idle browser processes have a separate cache limit. All executing turns share the active-session limit.
+            if (!canvasAttempt && _runtimeLeases.Values.Count(lease => !lease.IsCanvasAttempt && lease.UserId == normalizedUserId) >= _maxSessionsPerUser)
             {
                 throw new InvalidOperationException($"A user can keep at most {_maxSessionsPerUser} active Codex sessions.");
             }
 
-            var created = new CodexRuntimeLease(normalizedUserId, command, workspacePath, model.ProfileName, sandboxMode, _turnIdleTimeout, _turnTimeout);
+            var created = new CodexRuntimeLease(normalizedUserId, command, workspacePath, model.ProfileName, sandboxMode,
+                _turnIdleTimeout, _turnTimeout, canvasAttempt);
             _runtimeLeases[key] = created;
             return created;
         }
     }
 
-    private IDisposable AcquireActiveSession(string? userId, string? sessionId)
-    {
-        var normalizedUserId = string.IsNullOrWhiteSpace(userId) ? throw new UnauthorizedAccessException() : userId.Trim();
-        var normalizedSessionId = string.IsNullOrWhiteSpace(sessionId) ? throw new InvalidOperationException("A Codex request requires a chat session.") : sessionId.Trim();
-        var sessions = _activeSessionsByUser.GetOrAdd(normalizedUserId, _ => new ConcurrentDictionary<string, byte>(StringComparer.Ordinal));
-        if (!sessions.TryAdd(normalizedSessionId, 0)) throw new InvalidOperationException("This Codex session is already running.");
-        if (sessions.Count > _maxSessionsPerUser)
-        {
-            sessions.TryRemove(normalizedSessionId, out _);
-            throw new InvalidOperationException($"A user can run at most {_maxSessionsPerUser} Codex sessions at the same time.");
-        }
-        return new ActiveSessionLease(_activeSessionsByUser, normalizedUserId, normalizedSessionId);
-    }
+    private IDisposable AcquireActiveSession(string? userId, string? sessionId) =>
+        _activeSessions.Acquire(userId, sessionId, _maxSessionsPerUser);
+
+    private bool HasActiveSession(string userId, string sessionId) => _activeSessions.IsActive(userId, sessionId);
 
     private static string NormalizeRuntimeId(string? value)
     {
@@ -300,6 +317,21 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
     private void ReapExpiredLeases()
     {
         lock (_leaseSync) RemoveExpiredLeasesUnsafe(DateTime.UtcNow);
+    }
+
+    private void ReleaseCanvasLease(CodexRuntimeLease lease)
+    {
+        CodexRuntimeLease? removed = null;
+        lock (_leaseSync)
+        {
+            foreach (var pair in _runtimeLeases)
+            {
+                if (!ReferenceEquals(pair.Value, lease)) continue;
+                _runtimeLeases.TryRemove(pair.Key, out removed);
+                break;
+            }
+        }
+        removed?.Dispose();
     }
 
     private void RemoveExpiredLeasesUnsafe(DateTime now)
@@ -393,8 +425,9 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
     private async Task<ChatCompleteResponse> CompleteWithExecAsync(ChatCompleteRequest request, CodexResolvedModel model, string workspacePath, string sandboxMode, AgentStreamEventHandler? onEvent, CodexRequestDiagnostics diagnostics, CancellationToken cancellationToken)
     {
         var profileName = model.ProfileName ?? throw new InvalidOperationException("A Codex CLI profile is required.");
+        var useSessionHistory = request.CommandId?.StartsWith(ChatCommandStore.CanvasCollaborationCommandPrefix, StringComparison.Ordinal) != true;
         await diagnostics.StepAsync("codex_session_resume", ct: cancellationToken);
-        var previousSessionId = GetExecSessionId(request.RuntimeUserId, request.SessionId, profileName);
+        var previousSessionId = useSessionHistory ? GetExecSessionId(request.RuntimeUserId, request.SessionId, profileName) : null;
         diagnostics.Resume(!string.IsNullOrWhiteSpace(previousSessionId));
         await diagnostics.StepAsync("codex_session_resume", "completed", cancellationToken);
         await diagnostics.StepAsync("codex_cli_resolve", ct: cancellationToken);
@@ -470,13 +503,13 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
             throw CodexDiagnosticException.Cli(diagnostics.Id, "codex_protocol_incomplete");
         await diagnostics.StepAsync("codex_cli_exit", "completed", cancellationToken);
         await diagnostics.StepAsync("codex_session_save", ct: cancellationToken);
-        if (!string.IsNullOrWhiteSpace(state.CodexSessionId)) StoreExecSessionId(request.RuntimeUserId, request.SessionId, profileName, state.CodexSessionId);
+        if (useSessionHistory && !string.IsNullOrWhiteSpace(state.CodexSessionId)) StoreExecSessionId(request.RuntimeUserId, request.SessionId, profileName, state.CodexSessionId);
 
         await diagnostics.StepAsync("codex_session_save", "completed", cancellationToken);
         await diagnostics.StepAsync("codex_result", ct: cancellationToken);
         var answer = state.Answer.ToString().Trim();
-        if (answer.Length == 0) answer = "Codex CLI 已完成，但未返回可显示的文本。";
-        answer = AppendModifiedFileLinks(answer, state.CompletedFiles);
+        if (useSessionHistory && answer.Length == 0) answer = "Codex CLI 已完成，但未返回可显示的文本。";
+        if (answer.Length > 0) answer = AppendModifiedFileLinks(answer, state.CompletedFiles);
         var modelName = GetModelDisplayName(model);
         await EmitAsync(onEvent, new AgentStreamEvent
         {
@@ -968,31 +1001,8 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
     private static Task EmitAsync(AgentStreamEventHandler? onEvent, AgentStreamEvent streamEvent, CancellationToken cancellationToken) => onEvent == null ? Task.CompletedTask : onEvent(streamEvent, cancellationToken);
     private static async Task DrainStderrAsync(StreamReader stderr, CancellationToken cancellationToken) { while (await stderr.ReadLineAsync(cancellationToken) != null) { } }
 
-    private sealed class ActiveSessionLease : IDisposable
-    {
-        private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _sessionsByUser;
-        private readonly string _userId;
-        private readonly string _sessionId;
-        private int _disposed;
-
-        public ActiveSessionLease(ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> sessionsByUser, string userId, string sessionId)
-        {
-            _sessionsByUser = sessionsByUser;
-            _userId = userId;
-            _sessionId = sessionId;
-        }
-
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            if (!_sessionsByUser.TryGetValue(_userId, out var sessions)) return;
-            sessions.TryRemove(_sessionId, out _);
-            if (sessions.IsEmpty) _sessionsByUser.TryRemove(_userId, out _);
-        }
-    }
-
     /// <summary>
-    /// A browser runtime owns one initialized app-server process while its authenticated heartbeat remains fresh.
+    /// Owns one initialized app-server process for a browser runtime or canvas attempt.
     /// </summary>
     private sealed class CodexRuntimeLease : IDisposable
     {
@@ -1001,13 +1011,16 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
         private DateTime _lastHeartbeatUtc = DateTime.UtcNow;
         private bool _disposed;
 
-        public CodexRuntimeLease(string userId, string command, string workspacePath, string? profileName, string sandboxMode, TimeSpan turnIdleTimeout, TimeSpan turnTimeout)
+        public CodexRuntimeLease(string userId, string command, string workspacePath, string? profileName, string sandboxMode,
+            TimeSpan turnIdleTimeout, TimeSpan turnTimeout, bool isCanvasAttempt)
         {
             UserId = userId;
+            IsCanvasAttempt = isCanvasAttempt;
             _pool = new CodexAppServerPool(command, workspacePath, profileName, sandboxMode, turnIdleTimeout, turnTimeout, 1);
         }
 
         public string UserId { get; }
+        public bool IsCanvasAttempt { get; }
 
         public void Touch()
         {

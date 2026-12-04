@@ -9,6 +9,7 @@ using AiAgent.Backend.Services.Chat;
 using AiAgent.Backend.Services.Chat.Agentic;
 using SqlSugar;
 using System.IO;
+using System.Diagnostics.Metrics;
 using System.Reflection;
 using AiAgent.Backend.Services.Memory;
 using AiAgent.Backend.Services.Usage;
@@ -19,6 +20,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using AiAgent.Backend.Services.WorkCanvas;
 
 namespace AiAgent.Backend.Tests;
 
@@ -42,6 +44,91 @@ public sealed partial class ChatCommandTests : IDisposable
         store = new ChatCommandStore(db);
     }
     private ChatCompleteRequest Request(string id = "command") => new() { CommandId = id, SessionId = "session", RuntimeUserId = user.Id, Message = "hello" };
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ProviderStartIsPublishedOnlyWhenRequested(bool publish)
+    {
+        var events = new List<AgentStreamEvent>();
+        var output = new ChatProviderOutput(null, (item, _) => { events.Add(item); return Task.CompletedTask; }, publishProviderStart: publish);
+        await output.ReceiveAsync(new() { Type = "provider_request_started" }, default);
+        await output.ReceiveAsync(new() { Type = "provider_request_started" }, default);
+        Assert.True(output.ProviderStarted);
+        if (publish) Assert.Equal("provider_request_started", Assert.Single(events).Type);
+        else Assert.Empty(events);
+    }
+
+    [Fact]
+    public async Task CountsCanvasProviderStartsFromTheDurableCommandAndExcludesReplay()
+    {
+        using var listener = new MeterListener();
+        var outcomes = new List<string>();
+        listener.InstrumentPublished = (instrument, target) =>
+        {
+            if (instrument.Meter.Name == CanvasCollaborationMetrics.MeterName && instrument.Name == "aiagent.canvas.collaboration.provider_starts")
+                target.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<long>((_, count, tags, _) =>
+        {
+            Assert.Equal(1, count);
+            outcomes.Add(tags[0].Value!.ToString()!);
+        });
+        listener.Start();
+
+        var request = Request(ChatCommandStore.CanvasCollaborationCommandPrefix + Guid.NewGuid().ToString("N"));
+        var key = ChatCommandStore.Key(user.Id, request.CommandId!);
+        using var lease = store.Begin(request, user)!;
+        Assert.True(lease.IsOwner);
+
+        db.Ado.ExecuteCommand("""
+            CREATE TRIGGER reject_provider_start_event BEFORE INSERT ON ai_chat_command_event
+            BEGIN SELECT RAISE(ABORT, 'fixture start event insert failure'); END
+            """);
+        var rejected = Assert.ThrowsAny<Exception>(() => lease.Append(new() { Type = "provider_request_started" }));
+        Assert.Contains("fixture start event insert failure", rejected.Message);
+        Assert.Equal(0L, db.Queryable<AiChatCommand>().InSingle(key).ProviderStartCount);
+        Assert.Empty(outcomes);
+        db.Ado.ExecuteCommand("DROP TRIGGER reject_provider_start_event");
+
+        ChatProviderOutput ObserveExecution() => new(null, (item, _) =>
+        {
+            lease.Append(item);
+            return Task.CompletedTask;
+        }, publishProviderStart: true);
+        var first = ObserveExecution();
+        await first.ReceiveAsync(new() { Type = "provider_request_started" }, default);
+        await first.ReceiveAsync(new() { Type = "provider_request_started" }, default);
+        Assert.Equal(1L, db.Queryable<AiChatCommand>().InSingle(key).ProviderStartCount);
+        Assert.Equal("first", Assert.Single(outcomes));
+
+        await ObserveExecution().ReceiveAsync(new() { Type = "provider_request_started" }, default);
+        Assert.Equal(2L, db.Queryable<AiChatCommand>().InSingle(key).ProviderStartCount);
+        Assert.Equal(["first", "repeated"], outcomes);
+        lease.Append(new() { Type = "completed" });
+
+        using var duplicate = new ChatCommandStore(db).Begin(request, user)!;
+        Assert.False(duplicate.IsOwner);
+        var replay = new List<string>();
+        await duplicate.ReplayAsync((item, _) => { replay.Add(item.Type); return Task.CompletedTask; }, default);
+        Assert.Equal(["provider_request_started", "provider_request_started", "completed"], replay);
+        Assert.Equal(["first", "repeated"], outcomes);
+    }
+
+    [Fact]
+    public void RecoversAProviderStartCountFromLegacyJournalEvents()
+    {
+        var row = new AiChatCommand { Id = "legacy-canvas-command", SessionId = "session", Status = "running" };
+        db.Insertable(row).ExecuteCommand();
+        db.Insertable(new[]
+        {
+            new AiChatCommandEvent { CommandId = row.Id, PayloadJson = """{"content":"provider_request_started","type":"content"}""" },
+            new AiChatCommandEvent { CommandId = row.Id, PayloadJson = """{"content":"","type":"provider_request_started"}""" },
+        }).ExecuteCommand();
+        using var running = new ChatCommandStore.Lease(store, row, owner: true, trackCanvasStarts: true);
+        running.Append(new() { Type = "provider_request_started" });
+        Assert.Equal(2L, db.Queryable<AiChatCommand>().InSingle(row.Id).ProviderStartCount);
+    }
 
     [Fact]
     public async Task BurstOutputPreservesFirstTextBoundariesAndDurableReplay()

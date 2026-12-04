@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { BarChart3, BellRing, Bot, ChevronRight, FileUp, FolderKey, History, Loader2, ShieldCheck, UserPlus, Users } from "lucide-react";
+import { Activity, BarChart3, BellRing, Bot, ChevronRight, FileUp, FolderKey, History, Loader2, ShieldCheck, UserPlus, Users } from "lucide-react";
 import { createAdminUser, getAdminUsers, updateAdminUserProjects, type AdminUser } from "@/lib/admin-api";
 import { getCodeProjects } from "@/lib/code-repository-api";
 import type { CodeProject } from "@/lib/code-repository-types";
@@ -10,6 +10,7 @@ import { getAuthStatus } from "@/lib/auth-api";
 import { SettingsPageHeader } from "@/components/settings/layout/SettingsShell";
 
 const cardItems = [
+  { href: "/settings/admin/health", title: "系统健康度", description: "查看 Agent 投递、延迟分位数、依赖及后端运行状态。", icon: Activity },
   { href: "/settings/admin/client-releases", title: "坤伴客户端发布", description: "上传 Windows / macOS 安装包，发布版本并管理客户端更新。", icon: FileUp },
   { href: "/settings/admin/users", title: "用户管理", description: "创建账号，为每位用户分配可在聊天中选择的项目。", icon: Users },
   { href: "/settings/admin/sessions", title: "历史会话", description: "按用户查看已保存的聊天会话与消息记录。", icon: History },

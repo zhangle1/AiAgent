@@ -295,9 +295,13 @@ public sealed class RepositoryMaintenanceService(
     private void Release(AiRepositoryMaintenanceRun run) => db.Updateable<AiRepositoryMaintenancePlan>().SetColumns(x => x.ActiveRunId == null).Where(x => x.ProjectId == run.ProjectId && x.ActiveRunId == run.Id).ExecuteCommand();
 }
 
-public sealed class RepositoryMaintenanceHostedService(RepositoryMaintenanceService service, ILogger<RepositoryMaintenanceHostedService> logger) : BackgroundService
+public sealed class RepositoryMaintenanceHostedService(RepositoryMaintenanceService service, IHostApplicationLifetime lifetime,
+    ILogger<RepositoryMaintenanceHostedService> logger) : BackgroundService
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        BackendStartup.RunAfterListeningAsync(lifetime, RunAsync, stoppingToken);
+
+    private async Task RunAsync(CancellationToken stoppingToken)
     {
         while (!stoppingToken.IsCancellationRequested)
         {

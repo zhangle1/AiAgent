@@ -88,6 +88,14 @@ export async function getAgentProviderEnvironments(): Promise<AgentProviderEnvir
   return parseJson<AgentProviderEnvironment[]>(await fetch("/api/v1/agent-providers/environments", { cache: "no-store" }));
 }
 
+export async function getDeepSeekProviderEnvironment(signal: AbortSignal): Promise<AgentProviderEnvironment> {
+  return parseJson<AgentProviderEnvironment>(await fetch("/api/v1/agent-providers/environments/deepseek-harness", { cache: "no-store", signal }));
+}
+
+export async function getCodexProviderEnvironment(signal: AbortSignal): Promise<AgentProviderEnvironment> {
+  return parseJson<AgentProviderEnvironment>(await fetch("/api/v1/agent-providers/environments/codex", { cache: "no-store", signal }));
+}
+
 export async function getCodexModelPolicy(): Promise<CodexModelPolicy> {
   return parseJson<CodexModelPolicy>(await fetch("/api/v1/agent-providers/codex-model-policy", { cache: "no-store" }));
 }

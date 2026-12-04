@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using AiAgent.Backend.Services.Settings;
@@ -10,6 +11,42 @@ namespace AiAgent.Backend.Tests;
 
 public sealed class StartupSchemaTests(ITestOutputHelper output)
 {
+    [Fact]
+    public void WarmSnapshotRequiresAStillMatchingDatabaseCatalog()
+    {
+        var directory = Directory.CreateTempSubdirectory("aiagent-schema-fingerprint-");
+        try
+        {
+            var fingerprint = new string('A', 64);
+            var reads = 0;
+            var unavailable = false;
+            var snapshot = new StartupSchemaSnapshot(NullLogger.Instance, directory.FullName, () =>
+            {
+                reads++;
+                return unavailable ? throw new OperationCanceledException() : fingerprint;
+            });
+
+            Assert.False(snapshot.MatchesCurrent());
+            Assert.Equal(0, reads);
+            snapshot.SaveCurrent();
+            Assert.True(snapshot.MatchesCurrent());
+
+            fingerprint = new string('B', 64);
+            Assert.False(snapshot.MatchesCurrent());
+
+            unavailable = true;
+            snapshot.SaveCurrent();
+            Assert.False(snapshot.MatchesCurrent());
+
+            unavailable = false;
+            fingerprint = new string('A', 64);
+            var path = Path.Combine(directory.FullName, "data", "startup-schema.v1");
+            File.WriteAllText(path, new string('0', 32) + ":" + fingerprint);
+            Assert.False(snapshot.MatchesCurrent());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Fact]
     public void IndexInitializationUsesOneRoundTripAndKeepsGuardedDefinitions()
     {
@@ -36,22 +73,80 @@ public sealed class StartupSchemaTests(ITestOutputHelper output)
         Assert.Single(probe.Statements);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EntityGroupsUseOneTransactionEachAndStopOnFailure(bool failCanvas)
+    {
+        var client = DispatchProxy.Create<ISqlSugarClient, SchemaClientProbe>();
+        var ado = DispatchProxy.Create<IAdo, SchemaAdoProbe>();
+        var codeFirst = DispatchProxy.Create<ICodeFirst, SchemaCodeFirstProbe>();
+        var clientProbe = (SchemaClientProbe)(object)client;
+        var adoProbe = (SchemaAdoProbe)(object)ado;
+        var codeFirstProbe = (SchemaCodeFirstProbe)(object)codeFirst;
+        clientProbe.Ado = ado;
+        clientProbe.CodeFirst = codeFirst;
+        codeFirstProbe.Calls = adoProbe.Calls;
+        codeFirstProbe.FailCanvas = failCanvas;
+        clientProbe.BeforeSeed = () => throw new InvalidOperationException("seed reached");
+
+        var initializer = new ModelSchemaInitializer(client, NullLogger<ModelSchemaInitializer>.Instance);
+        var error = Assert.Throws<InvalidOperationException>(initializer.Initialize);
+        Assert.Equal(failCanvas ? "canvas failure" : "seed reached", error.Message);
+
+        var transactions = adoProbe.Calls.Where(call => call != "sql").ToArray();
+        Assert.Equal(new[] { "begin", "entities", "commit", "begin", "canvas", failCanvas ? "rollback" : "commit" }, transactions);
+        Assert.Equal(3, adoProbe.Calls.TakeWhile(call => call == "sql").Count());
+        Assert.Equal(failCanvas ? "rollback" : "sql", adoProbe.Calls.Last());
+    }
+
     public class SchemaClientProbe : DispatchProxy
     {
         public object? Ado { get; set; }
+        public object? CodeFirst { get; set; }
+        public Action? BeforeSeed { get; set; }
         protected override object? Invoke(MethodInfo? method, object?[]? args)
-            => method?.Name == "get_Ado" ? Ado : throw new NotSupportedException(method?.Name);
+        {
+            if (method?.Name == "get_Ado") return Ado;
+            if (method?.Name == "get_CodeFirst") return CodeFirst;
+            if (method?.Name == "Queryable") BeforeSeed?.Invoke();
+            throw new NotSupportedException(method?.Name);
+        }
     }
 
     public class SchemaAdoProbe : DispatchProxy
     {
         public List<string> Statements { get; } = [];
+        public List<string> Calls { get; } = [];
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
-            if (method?.Name != "ExecuteCommand") throw new NotSupportedException(method?.Name);
+            switch (method?.Name)
+            {
+                case "BeginTran": Calls.Add("begin"); return null;
+                case "CommitTran": Calls.Add("commit"); return null;
+                case "RollbackTran": Calls.Add("rollback"); return null;
+                case "ExecuteCommand": break;
+                default: throw new NotSupportedException(method?.Name);
+            }
+            Calls.Add("sql");
             Statements.Add((string)args![0]!);
             Thread.Sleep(5);
             return 0;
+        }
+    }
+
+    public class SchemaCodeFirstProbe : DispatchProxy
+    {
+        public List<string> Calls { get; set; } = [];
+        public bool FailCanvas { get; set; }
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            if (method?.Name != "InitTables") throw new NotSupportedException(method?.Name);
+            var types = Assert.IsType<Type[]>(args![0]);
+            var canvas = types[0].Name == "AiWorkCanvas";
+            Calls.Add(canvas ? "canvas" : "entities");
+            if (canvas && FailCanvas) throw new InvalidOperationException("canvas failure");
+            return null;
         }
     }
 }

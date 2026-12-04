@@ -4,7 +4,7 @@ using AiAgent.Backend.Services.Chat.Agentic;
 namespace AiAgent.Backend.Services.Chat.Orchestration;
 
 // One collector per turn. Forward each event as it arrives, retain only the fields needed to save the answer.
-internal sealed class ChatProviderOutput(ChatDebugTrace? trace, AgentStreamEventHandler emit, bool batchText = true)
+internal sealed class ChatProviderOutput(ChatDebugTrace? trace, AgentStreamEventHandler emit, bool batchText = true, bool publishProviderStart = false)
 {
     private readonly ChatTextBatch? batch = batchText ? new(emit) : null;
     private readonly StringBuilder content = new();
@@ -25,6 +25,7 @@ internal sealed class ChatProviderOutput(ChatDebugTrace? trace, AgentStreamEvent
             {
                 ProviderStarted = true;
                 if (trace is not null) await emit(trace.Start("provider_request_started"), token);
+                if (publishProviderStart) await emit(item, token);
             }
             return;
         }

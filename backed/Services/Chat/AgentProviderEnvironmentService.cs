@@ -5,6 +5,8 @@ namespace AiAgent.Backend.Services.Chat;
 public interface IAgentProviderEnvironmentService
 {
     Task<List<AgentProviderEnvironmentDto>> GetEnvironmentsAsync(CancellationToken cancellationToken);
+    Task<AgentProviderEnvironmentDto> GetCodexEnvironmentAsync(CancellationToken cancellationToken);
+    Task<AgentProviderEnvironmentDto> GetDeepSeekEnvironmentAsync(CancellationToken cancellationToken);
 }
 
 /// <summary>Probes only configured or well-known local CLI launchers; no user text is executed.</summary>
@@ -22,19 +24,13 @@ public sealed class AgentProviderEnvironmentService : IAgentProviderEnvironmentS
 
     public async Task<List<AgentProviderEnvironmentDto>> GetEnvironmentsAsync(CancellationToken cancellationToken)
     {
-        var codex = await _providers.GetCodexSnapshotAsync(cancellationToken);
-        var dsh = await AgentCliProbe.ProbeAsync(DshCandidates(), cancellationToken);
+        var codex = await GetCodexEnvironmentAsync(cancellationToken);
+        var dsh = await GetDeepSeekEnvironmentAsync(cancellationToken);
         var codeBuddy = await AgentCliProbe.ProbeAsync(CodeBuddyCandidates(), cancellationToken);
-        var dshConfigured = IsDshConfigured();
         return
         [
             codex,
-            new AgentProviderEnvironmentDto
-            {
-                Id = "deepseek-harness", Name = "DeepSeek Harness", Command = dsh.Command, Installed = dsh.Installed, Version = dsh.Version,
-                Protocol = "SDK JSON-RPC stdio", ChatSupported = dsh.Installed && dshConfigured,
-                Message = !dsh.Installed ? "DeepSeek Harness SDK JSON-RPC command was not found." : !dshConfigured ? "DeepSeek Harness is installed but the server-side Dsh configuration is incomplete." : "DeepSeek Harness SDK JSON-RPC runtime is ready for registered code projects."
-            },
+            dsh,
             new AgentProviderEnvironmentDto
             {
                 Id = "codebuddy", Name = "CodeBuddy Code", Command = codeBuddy.Command, Installed = codeBuddy.Installed, Version = codeBuddy.Version,
@@ -42,6 +38,27 @@ public sealed class AgentProviderEnvironmentService : IAgentProviderEnvironmentS
                 Message = codeBuddy.Installed ? "已检测到 CodeBuddy CLI，但官方公开文档未提供与 Codex app-server 相同的 JSONL 协议，暂不能用于聊天接管。" : "未检测到 CodeBuddy CLI；安装命令：npm install -g @tencent-ai/codebuddy-code"
             }
         ];
+    }
+
+    public Task<AgentProviderEnvironmentDto> GetCodexEnvironmentAsync(CancellationToken cancellationToken) =>
+        _providers.GetCodexSnapshotAsync(cancellationToken);
+
+    public async Task<AgentProviderEnvironmentDto> GetDeepSeekEnvironmentAsync(CancellationToken cancellationToken)
+    {
+        var configured = _configuration["Dsh:Command"] ?? Environment.GetEnvironmentVariable("AIAGENT_DSH_COMMAND");
+        var launcher = DshCommandLocator.Resolve(configured);
+        var dsh = await AgentCliProbe.ProbeAsync([launcher], cancellationToken);
+        // The official SDK bin takes a config path, and some published versions
+        // do not implement --version. Treat that probe strictly as version discovery.
+        var installed = dsh.Installed || DshCommandLocator.CanLocate(launcher);
+        var ready = installed && DshChatService.IsConfigured(_configuration);
+        return new()
+        {
+            Id = DshChatService.AgentId, Name = "DeepSeek Harness", Command = Path.GetFileName(launcher),
+            Installed = installed, Version = dsh.Version, Protocol = "SDK JSON-RPC stdio", ChatSupported = ready,
+            Message = !installed ? "服务端未检测到 DeepSeek Harness JSON-RPC 启动器。"
+                : !ready ? "DeepSeek Harness 已安装，服务端运行配置尚未就绪。" : "已检测到 DeepSeek Harness 启动器。项目任务会在派单时连接运行时。"
+        };
     }
 
     private IEnumerable<string> CodeBuddyCandidates()
@@ -52,24 +69,4 @@ public sealed class AgentProviderEnvironmentService : IAgentProviderEnvironmentS
         yield return "codebuddy";
     }
 
-    private IEnumerable<string> DshCandidates()
-    {
-        return DshCommandLocator.Candidates(_configuration["Dsh:Command"] ?? Environment.GetEnvironmentVariable("AIAGENT_DSH_COMMAND"));
-    }
-
-    private bool IsDshConfigured()
-    {
-        if (!bool.TryParse(_configuration["Dsh:Enabled"], out var enabled) || !enabled) return false;
-        var configPath = _configuration["Dsh:ConfigPath"] ?? Environment.GetEnvironmentVariable("AIAGENT_DSH_CONFIG_PATH");
-        try
-        {
-            return !string.IsNullOrWhiteSpace(configPath)
-                   && File.Exists(Path.GetFullPath(configPath))
-                   && !string.IsNullOrWhiteSpace(_configuration["Dsh:SessionRoot"]);
-        }
-        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return false;
-        }
-    }
 }

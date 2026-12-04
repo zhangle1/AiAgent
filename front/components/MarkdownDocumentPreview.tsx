@@ -17,12 +17,19 @@ const documentComponents: Components = {
   img: ({ src, alt, title }) => <img src={src} alt={alt ?? "文档图片"} title={title} loading="lazy" />,
 };
 
-export function MarkdownDocumentPreview({ content, className = "", knowledge }: {
+const staticDocumentComponents: Components = {
+  a: ({ children }) => <span>{children}</span>,
+  img: ({ alt }) => alt ? <span>{alt}</span> : null,
+  table: documentComponents.table,
+};
+
+export function MarkdownDocumentPreview({ content, className = "", knowledge, staticPreview = false }: {
   content: string;
   className?: string;
+  staticPreview?: boolean;
   knowledge?: { parsedDocumentId?: number | null; onOpen?: (uri: string) => void };
 }) {
-  const components: Components = knowledge ? {
+  const components: Components = staticPreview ? staticDocumentComponents : knowledge ? {
     ...documentComponents,
     a: ({ href, children }) => href?.startsWith("viking://") && knowledge.onOpen ?
       <button type="button" className={styles.resourceLink} onClick={() => knowledge.onOpen?.(href)}>{children}</button> : <span>{children}</span>,

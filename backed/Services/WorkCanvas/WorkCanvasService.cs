@@ -103,7 +103,8 @@ public sealed class WorkCanvasService : IWorkCanvasService
         if (skills == null) return null;
         var agent = NormalizeAgent(request.Agent);
         if (request.Agent != null && agent == null) return null;
-        node.DataJson = JsonSerializer.Serialize(new NodeConfig { Role = Normalize(request.Role, 2000), Skills = skills, Agent = agent, ModelId = Normalize(request.ModelId, 200) });
+        node.DataJson = JsonSerializer.Serialize(new NodeConfig { Role = Normalize(request.Role, 2000), Skills = skills, Agent = agent,
+            ModelId = agent == DshChatService.AgentId ? null : Normalize(request.ModelId, 200) });
         node.UpdatedAt = DateTime.UtcNow;
         _db.Ado.UseTran(() =>
         {
@@ -133,8 +134,16 @@ public sealed class WorkCanvasService : IWorkCanvasService
         var nodeIds = request.Nodes.Select(x => x.Id).Distinct().ToList();
         var ownedNodes = nodeIds.Count == 0 ? new List<AiWorkCanvasNode>() : _db.Queryable<AiWorkCanvasNode>().Where(x => x.CanvasId == canvas.Id && nodeIds.Contains(x.Id)).ToList();
         if (ownedNodes.Count != nodeIds.Count) return null;
-        _db.Ado.UseTran(() =>
+        var saved = false;
+        var transaction = _db.Ado.UseTran(() =>
         {
+            canvas.ViewportJson = request.Viewport == null ? canvas.ViewportJson : JsonSerializer.Serialize(request.Viewport);
+            canvas.Version = request.ExpectedVersion + 1;
+            canvas.UpdatedAt = DateTime.UtcNow;
+            saved = _db.Updateable(canvas).UpdateColumns(x => new { x.ViewportJson, x.Version, x.UpdatedAt })
+                .Where(x => x.Id == canvasId && SqlFunc.IsNull(x.Version, 1) == request.ExpectedVersion &&
+                    (x.IsArchived == false || x.IsArchived == null)).ExecuteCommand() == 1;
+            if (!saved) return;
             foreach (var position in request.Nodes)
             {
                 var node = ownedNodes.First(x => x.Id == position.Id);
@@ -143,12 +152,8 @@ public sealed class WorkCanvasService : IWorkCanvasService
                 node.UpdatedAt = DateTime.UtcNow;
                 _db.Updateable(node).UpdateColumns(x => new { x.PositionX, x.PositionY, x.UpdatedAt }).ExecuteCommand();
             }
-            canvas.ViewportJson = request.Viewport == null ? canvas.ViewportJson : JsonSerializer.Serialize(request.Viewport);
-            canvas.Version = (canvas.Version ?? 1) + 1;
-            canvas.UpdatedAt = DateTime.UtcNow;
-            _db.Updateable(canvas).UpdateColumns(x => new { x.ViewportJson, x.Version, x.UpdatedAt }).ExecuteCommand();
         });
-        return canvas.Version;
+        return transaction.IsSuccess && saved ? canvas.Version : null;
     }
 
     public WorkCanvasEdgeDto? AddLink(AuthenticatedUser user, string canvasId, CreateDeliveryLinkRequest request)
@@ -431,7 +436,7 @@ public sealed class WorkCanvasService : IWorkCanvasService
     private static string? NormalizeAgent(string? value)
     {
         var agent = Normalize(value, 40)?.ToLowerInvariant();
-        return agent is null or "codex" or "default" ? agent : null;
+        return agent is null or "codex" or "default" or DshChatService.AgentId ? agent : null;
     }
     private static List<string>? NormalizeSkills(List<string>? values)
     {
@@ -452,6 +457,14 @@ public sealed class WorkCanvasService : IWorkCanvasService
         catch { return []; }
     }
     private static object? Deserialize(string? json) { if (string.IsNullOrWhiteSpace(json)) return null; try { return JsonSerializer.Deserialize<object>(json); } catch { return null; } }
+    internal static string SetExecutionAgent(string? dataJson, string agent)
+    {
+        var config = NodeConfig.Parse(dataJson);
+        config.Agent = agent;
+        config.ModelId = null;
+        return JsonSerializer.Serialize(config);
+    }
+
     private sealed class NodeConfig
     {
         public string? Role { get; set; }

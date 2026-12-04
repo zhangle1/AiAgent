@@ -97,7 +97,8 @@ public sealed class DingTalkGroupAgentService : IDingTalkGroupAgentService
     {
         var cutoff = DateTime.UtcNow.AddMinutes(-15);
         var stale = _db.Queryable<AiDingTalkGroupAgentSession>()
-            .Where(item => item.Status == "processing" && ((item.ProcessingStartedAt.HasValue && item.ProcessingStartedAt < cutoff) || (!item.ProcessingStartedAt.HasValue && item.CreatedAt < cutoff)))
+            .Where(item => item.Status == "processing" &&
+                (item.ProcessingStartedAt < cutoff || (item.ProcessingStartedAt == null && item.CreatedAt < cutoff)))
             .OrderBy(item => item.CreatedAt)
             .Take(MaxConcurrentSessions)
             .ToList();
@@ -406,18 +407,24 @@ public sealed class DingTalkStreamHostedService : BackgroundService
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IDingTalkGroupAgentService _agents;
     private readonly ILogger<DingTalkStreamHostedService> _logger;
+    private readonly IHostApplicationLifetime _lifetime;
     private readonly ConcurrentDictionary<long, StreamConnectionLease> _connections = new();
 
-    public DingTalkStreamHostedService(ISqlSugarClient db, IDataProtectionProvider dataProtectionProvider, IHttpClientFactory httpClientFactory, IDingTalkGroupAgentService agents, ILogger<DingTalkStreamHostedService> logger)
+    public DingTalkStreamHostedService(ISqlSugarClient db, IDataProtectionProvider dataProtectionProvider, IHttpClientFactory httpClientFactory,
+        IDingTalkGroupAgentService agents, ILogger<DingTalkStreamHostedService> logger, IHostApplicationLifetime lifetime)
     {
         _db = db;
         _protector = dataProtectionProvider.CreateProtector("AiAgent.Push.DingTalkWebhook.v1");
         _httpClientFactory = httpClientFactory;
         _agents = agents;
         _logger = logger;
+        _lifetime = lifetime;
     }
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        BackendStartup.RunAfterListeningAsync(_lifetime, RunAsync, stoppingToken);
+
+    private async Task RunAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
         while (!stoppingToken.IsCancellationRequested)

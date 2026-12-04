@@ -25,6 +25,13 @@ public interface IGitWorkspaceService
     Task<GitOperationResult> PushTeamAsync(string root, string message, string snapshot, bool force, CancellationToken token, GitWorkspaceCredential? credential = null, string? authorUsername = null);
     Task<List<GitHistoryCommit>> HistoryAsync(string workspaceKey, string rootPath, int skip, CancellationToken cancellationToken);
     Task<string> PrepareMaintenanceAsync(string sourceRoot, string destination, string branch, CancellationToken token, GitWorkspaceCredential? credential = null);
+    Task<string> PrepareCollaborationAsync(string sourceRoot, string destination, CancellationToken token);
+    Task<GitDeliveryValidation> InspectCollaborationAsync(string root, string baseHead, CancellationToken token);
+    Task<GitWorkspaceDiff> PreviewCollaborationFileAsync(string root, string baseHead, string snapshot, string file, CancellationToken token);
+    Task<GitWorkspaceDiff> PreviewCollaborationChangesAsync(string root, string baseHead, string snapshot, int maxCharacters, CancellationToken token);
+    Task<GitCanvasDeliverySnapshot> CaptureCollaborationDeliveryAsync(string root, string source, string destination, string baseHead, string snapshot, string message, CancellationToken token);
+    Task<GitWorkspaceDiff> PreviewCanvasDeliveryFileAsync(string root, string baseHead, string commit, string file, CancellationToken token);
+    Task<GitOperationResult> PushCollaborationDeliveryAsync(string root, string source, string remoteFingerprint, string branch, string commit, CancellationToken token, Func<string, GitWorkspaceCredential?> getCredential);
     Task<GitOperationResult> PushMaintenanceAsync(string root, string branch, string baseHead, string snapshot, string message, CancellationToken token, GitWorkspaceCredential? credential = null, string? authorUsername = null);
     Task<GitWorkspaceStatus> StatusAsync(string workspaceKey, string rootPath, CancellationToken cancellationToken, GitWorkspaceCredential? credential = null);
     Task<GitWorkspaceBranches> BranchesAsync(string workspaceKey, string rootPath, CancellationToken cancellationToken, GitWorkspaceCredential? credential = null);
@@ -546,7 +553,8 @@ public sealed partial class GitWorkspaceService : IGitWorkspaceService
         return separator > 0 ? remoteBranch[..separator] : null;
     }
 
-    private async Task<GitProcessResult> RunGitAsync(string rootPath, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    private async Task<GitProcessResult> RunGitAsync(string rootPath, IReadOnlyList<string> arguments, CancellationToken cancellationToken,
+        int? outputLimit = null)
     {
         var startInfo = new ProcessStartInfo("git") { WorkingDirectory = rootPath, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
         // The server cannot answer an interactive credential prompt; fail clearly instead of leaving the runtime menu waiting.
@@ -566,6 +574,15 @@ public sealed partial class GitWorkspaceService : IGitWorkspaceService
         {
             using var process = new Process { StartInfo = startInfo };
             if (!process.Start()) throw new InvalidOperationException("Unable to start Git. Ensure Git is installed on the server.");
+            if (outputLimit is int limit)
+            {
+                var stdout = ReadGitExcerptAsync(process.StandardOutput, limit, cancellationToken);
+                var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null, cancellationToken);
+                await Task.WhenAll(stdout, stderr);
+                await process.WaitForExitAsync(cancellationToken);
+                var (excerpt, truncated) = await stdout;
+                return new(process.ExitCode, SanitizeOutput(excerpt, credential), truncated);
+            }
             var output = new StringBuilder();
             output.Append(await process.StandardOutput.ReadToEndAsync(cancellationToken));
             output.Append(await process.StandardError.ReadToEndAsync(cancellationToken));
@@ -584,6 +601,22 @@ public sealed partial class GitWorkspaceService : IGitWorkspaceService
         }
     }
 
+    private static async Task<(string Excerpt, bool Truncated)> ReadGitExcerptAsync(StreamReader reader, int limit, CancellationToken token)
+    {
+        var text = new StringBuilder(limit);
+        var buffer = new char[4096];
+        var truncated = false;
+        int read;
+        while ((read = await reader.ReadAsync(buffer.AsMemory(), token)) > 0)
+        {
+            var keep = Math.Min(read, limit - text.Length);
+            text.Append(buffer, 0, keep);
+            truncated |= keep < read;
+        }
+        if (text.Length > 0 && char.IsHighSurrogate(text[^1])) text.Length--;
+        return (text.ToString(), truncated);
+    }
+
     private static string NormalizeCommitMessage(string message)
     {
         var normalized = string.IsNullOrWhiteSpace(message) ? "chore: update workspace" : message.Trim();
@@ -599,5 +632,5 @@ public sealed partial class GitWorkspaceService : IGitWorkspaceService
         return Regex.Replace(output, @"(https?://[^/\s:@]+:)[^@\s/]+@", "$1***@", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 
-    private sealed record GitProcessResult(int ExitCode, string Output);
+    private sealed record GitProcessResult(int ExitCode, string Output, bool IsTruncated = false);
 }

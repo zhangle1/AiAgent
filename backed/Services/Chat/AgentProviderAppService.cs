@@ -39,6 +39,20 @@ public sealed class AgentProviderAppService : IDynamicApiController
     [HttpGet("environments")]
     public Task<List<AgentProviderEnvironmentDto>> GetEnvironments(CancellationToken cancellationToken) => _environments.GetEnvironmentsAsync(cancellationToken);
 
+    [HttpGet("environments/codex")]
+    public async Task<AgentProviderEnvironmentDto> GetCodexEnvironment(CancellationToken cancellationToken)
+    {
+        _ = await _auth.TryGetCurrentUserAsync(_httpContextAccessor.HttpContext!, cancellationToken) ?? throw new UnauthorizedAccessException();
+        return await _environments.GetCodexEnvironmentAsync(cancellationToken);
+    }
+
+    [HttpGet("environments/deepseek-harness")]
+    public async Task<AgentProviderEnvironmentDto> GetDeepSeekEnvironment(CancellationToken cancellationToken)
+    {
+        _ = await _auth.TryGetCurrentUserAsync(_httpContextAccessor.HttpContext!, cancellationToken) ?? throw new UnauthorizedAccessException();
+        return await _environments.GetDeepSeekEnvironmentAsync(cancellationToken);
+    }
+
     [HttpGet("codex-model-policy")]
     public CodexModelPolicyDto GetCodexModelPolicy() => _codexModelPolicy.GetPolicy();
 

@@ -1,9 +1,11 @@
 using AiAgent.Backend.Dtos.Chat;
 using AiAgent.Backend.Entities.CodeRepository;
 using AiAgent.Backend.Services.Chat.Agentic;
+using AiAgent.Backend.Services.WorkCanvas;
 using SqlSugar;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -19,37 +21,51 @@ public interface IDshChatService
 /// </summary>
 public sealed class DshChatService : IDshChatService, IDisposable
 {
+    internal const string AgentId = "deepseek-harness";
     private readonly ISqlSugarClient _db;
     private readonly IConfiguration _configuration;
     private readonly ConcurrentDictionary<string, DshRuntimeLease> _leases = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _activeSessionsByUser = new(StringComparer.Ordinal);
+    private readonly ProviderSessionSlots _activeSessions;
     private readonly object _leaseSync = new();
     private readonly Timer _leaseReaper;
 
-    public DshChatService(ISqlSugarClient db, IConfiguration configuration)
+    public DshChatService(ISqlSugarClient db, IConfiguration configuration,
+        AgentProviderSessionCapacity? providerCapacity = null)
     {
         _db = db;
         _configuration = configuration;
+        _activeSessions = providerCapacity?.DeepSeek ?? new("DeepSeek Harness");
         _leaseReaper = new Timer(_ => ReapExpiredLeases(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
     }
 
     public async Task<ChatCompleteResponse> CompleteAsync(ChatCompleteRequest request, AgentStreamEventHandler? onEvent, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.Message)) throw new ArgumentException("Message is required.", nameof(request));
+        var canvasTurn = request.CommandId?.StartsWith(ChatCommandStore.CanvasCollaborationCommandPrefix, StringComparison.Ordinal) == true;
         var settings = DshRuntimeSettings.Resolve(_configuration);
-        var workspacePath = ResolveWorkspacePath(request.CodeProjectId);
-        using var activeSession = AcquireActiveSession(request.RuntimeUserId, request.SessionId, settings.MaxSessionsPerUser);
-        var leaseKey = BuildLeaseKey(request.RuntimeUserId, request.ClientRuntimeId, workspacePath, settings);
-        var lease = GetLease(leaseKey, request.RuntimeUserId, workspacePath, settings);
+        if (canvasTurn) settings = settings with { PermissionMode = "read-only" };
+        var workspacePath = canvasTurn ? null : ResolveWorkspacePath(_db, request.CodeProjectId);
+        using var activeSession = canvasTurn
+            ? await _activeSessions.AcquireCanvasAsync(request.RuntimeUserId, request.SessionId, settings.MaxSessionsPerUser,
+                token => EmitAsync(onEvent, new AgentStreamEvent { Type = "provider_waiting" }, token),
+                () => CanvasCollaborationService.RequireProviderAdmission(_db, request), cancellationToken)
+            : _activeSessions.Acquire(request.RuntimeUserId, request.SessionId, settings.MaxSessionsPerUser);
+        workspacePath ??= ResolveWorkspacePath(_db, request.CodeProjectId);
+        Directory.CreateDirectory(settings.SessionRoot);
+        // Separate canvas tasks by session so stopping one task does not dispose
+        // a runner shared with another session or with a writable chat turn.
+        var sessionKey = canvasTurn ? CanvasSessionKey(request.SessionId!) : null;
+        var leaseKey = BuildLeaseKey(request.RuntimeUserId, sessionKey ?? request.ClientRuntimeId, workspacePath, settings, canvasTurn);
+        var lease = GetLease(leaseKey, request.RuntimeUserId, workspacePath, settings, canvasTurn);
 
         try
         {
             await EmitAsync(onEvent, new AgentStreamEvent { Type = "provider_request_started" }, cancellationToken);
-            var result = await lease.RunAsync(request, BuildPromptText(request), onEvent, cancellationToken);
+            var result = await lease.RunAsync(sessionKey ?? $"aiagent-{request.SessionId}", BuildPromptText(request), onEvent, cancellationToken);
             if (!string.IsNullOrWhiteSpace(result.ErrorMessage)) throw new InvalidOperationException(result.ErrorMessage);
 
             var answer = result.Answer.ToString().Trim();
-            if (answer.Length == 0) answer = "DeepSeek Harness completed without a user-visible assistant message.";
+            if (!canvasTurn && answer.Length == 0) answer = "DeepSeek Harness completed without a user-visible assistant message.";
             // The SDK event contract does not standardize changed-file paths. Do not
             // report "no change" merely because a provider omitted that optional detail.
             var modificationStatus = result.ModifiedFiles.Count > 0 ? "completed_changed" : "completed_unknown";
@@ -89,8 +105,12 @@ public sealed class DshChatService : IDshChatService, IDisposable
         }
         catch
         {
-            RemoveLease(leaseKey, lease);
+            if (!canvasTurn) RemoveLease(leaseKey, lease);
             throw;
+        }
+        finally
+        {
+            if (canvasTurn) RemoveLease(leaseKey, lease);
         }
     }
 
@@ -99,10 +119,10 @@ public sealed class DshChatService : IDshChatService, IDisposable
         _leaseReaper.Dispose();
         foreach (var lease in _leases.Values) lease.Dispose();
         _leases.Clear();
-        _activeSessionsByUser.Clear();
+        _activeSessions.Dispose();
     }
 
-    private DshRuntimeLease GetLease(string key, string? userId, string workspacePath, DshRuntimeSettings settings)
+    private DshRuntimeLease GetLease(string key, string? userId, string workspacePath, DshRuntimeSettings settings, bool canvasTurn)
     {
         var normalizedUserId = string.IsNullOrWhiteSpace(userId) ? throw new UnauthorizedAccessException() : userId.Trim();
         lock (_leaseSync)
@@ -114,12 +134,12 @@ public sealed class DshChatService : IDshChatService, IDisposable
                 return existing;
             }
 
-            if (_leases.Values.Count(item => string.Equals(item.UserId, normalizedUserId, StringComparison.Ordinal)) >= settings.MaxSessionsPerUser)
+            if (!canvasTurn && _leases.Values.Count(item => !item.IsCanvasTurn && item.UserId == normalizedUserId) >= settings.MaxSessionsPerUser)
             {
                 throw new InvalidOperationException($"A user can keep at most {settings.MaxSessionsPerUser} DeepSeek Harness runtimes.");
             }
 
-            var created = new DshRuntimeLease(normalizedUserId, workspacePath, settings);
+            var created = new DshRuntimeLease(normalizedUserId, workspacePath, settings, canvasTurn);
             _leases[key] = created;
             return created;
         }
@@ -130,11 +150,11 @@ public sealed class DshChatService : IDshChatService, IDisposable
         if (_leases.TryGetValue(key, out var current) && ReferenceEquals(current, lease) && _leases.TryRemove(key, out var removed)) removed.Dispose();
     }
 
-    private static string BuildLeaseKey(string? userId, string? runtimeId, string workspacePath, DshRuntimeSettings settings)
+    private static string BuildLeaseKey(string? userId, string? runtimeId, string workspacePath, DshRuntimeSettings settings, bool canvasTurn)
     {
         var user = string.IsNullOrWhiteSpace(userId) ? throw new UnauthorizedAccessException() : userId.Trim();
         var runtime = NormalizeRuntimeId(runtimeId);
-        return $"{user.Length}:{user}:{runtime}:{workspacePath.Length}:{workspacePath}:{settings.ConfigPath}:{settings.Provider}:{settings.Model}:{settings.PermissionMode}";
+        return $"{canvasTurn}:{user.Length}:{user}:{runtime}:{workspacePath.Length}:{workspacePath}:{settings.ConfigPath}:{settings.Provider}:{settings.Model}:{settings.PermissionMode}";
     }
 
     private static string NormalizeRuntimeId(string? value)
@@ -147,24 +167,29 @@ public sealed class DshChatService : IDshChatService, IDisposable
         return normalized;
     }
 
-    private IDisposable AcquireActiveSession(string? userId, string? sessionId, int maxSessions)
+    internal static bool IsConfigured(IConfiguration configuration)
     {
-        var user = string.IsNullOrWhiteSpace(userId) ? throw new UnauthorizedAccessException() : userId.Trim();
-        var session = string.IsNullOrWhiteSpace(sessionId) ? throw new InvalidOperationException("A DeepSeek Harness request requires a chat session.") : sessionId.Trim();
-        var sessions = _activeSessionsByUser.GetOrAdd(user, _ => new ConcurrentDictionary<string, byte>(StringComparer.Ordinal));
-        if (!sessions.TryAdd(session, 0)) throw new InvalidOperationException("This DeepSeek Harness session is already running.");
-        if (sessions.Count > maxSessions)
+        try
         {
-            sessions.TryRemove(session, out _);
-            throw new InvalidOperationException($"A user can run at most {maxSessions} DeepSeek Harness sessions at the same time.");
+            var settings = DshRuntimeSettings.Resolve(configuration);
+            return DshCommandLocator.CanLocate(settings.Command);
         }
-        return new ActiveSessionLease(_activeSessionsByUser, user, session);
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException or NotSupportedException or IOException)
+        {
+            return false;
+        }
     }
 
-    private string ResolveWorkspacePath(long? projectId)
+    internal static int MaxSessionsPerUser(IConfiguration configuration) =>
+        int.TryParse(configuration["Dsh:MaxSessionsPerUser"], out var configured) ? Math.Clamp(configured, 1, 10) : 10;
+
+    private static string CanvasSessionKey(string sessionId) =>
+        "aiagent-canvas-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sessionId)));
+
+    internal static string ResolveWorkspacePath(ISqlSugarClient db, long? projectId)
     {
         if (!projectId.HasValue) throw new InvalidOperationException("Select a code project before handing the task to DeepSeek Harness.");
-        var project = _db.Queryable<AiCodeProject>().First(item => item.Id == projectId.Value && !item.IsDeleted)
+        var project = db.Queryable<AiCodeProject>().First(item => item.Id == projectId.Value && !item.IsDeleted)
             ?? throw new InvalidOperationException("The selected code project does not exist.");
         if (string.IsNullOrWhiteSpace(project.RootPath)) throw new InvalidOperationException("The selected code project does not have a workspace path.");
         var workspacePath = Path.GetFullPath(project.RootPath);
@@ -204,29 +229,6 @@ public sealed class DshChatService : IDshChatService, IDisposable
     private static int EstimateTokens(string value) => string.IsNullOrWhiteSpace(value) ? 0 : Math.Max(1, (int)Math.Ceiling(value.Trim().Length / 3.6));
     private static Task EmitAsync(AgentStreamEventHandler? onEvent, AgentStreamEvent streamEvent, CancellationToken cancellationToken) => onEvent == null ? Task.CompletedTask : onEvent(streamEvent, cancellationToken);
 
-    private sealed class ActiveSessionLease : IDisposable
-    {
-        private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _sessionsByUser;
-        private readonly string _userId;
-        private readonly string _sessionId;
-        private int _disposed;
-
-        public ActiveSessionLease(ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> sessionsByUser, string userId, string sessionId)
-        {
-            _sessionsByUser = sessionsByUser;
-            _userId = userId;
-            _sessionId = sessionId;
-        }
-
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            if (!_sessionsByUser.TryGetValue(_userId, out var sessions)) return;
-            sessions.TryRemove(_sessionId, out _);
-            if (sessions.IsEmpty) _sessionsByUser.TryRemove(_userId, out _);
-        }
-    }
-
     private sealed class DshRuntimeLease : IDisposable
     {
         private readonly object _sync = new();
@@ -237,14 +239,16 @@ public sealed class DshChatService : IDshChatService, IDisposable
         private DateTime _lastUsedUtc = DateTime.UtcNow;
         private bool _disposed;
 
-        public DshRuntimeLease(string userId, string workspacePath, DshRuntimeSettings settings)
+        public DshRuntimeLease(string userId, string workspacePath, DshRuntimeSettings settings, bool isCanvasTurn)
         {
             UserId = userId;
+            IsCanvasTurn = isCanvasTurn;
             _workspacePath = workspacePath;
             _settings = settings;
         }
 
         public string UserId { get; }
+        public bool IsCanvasTurn { get; }
 
         public void Touch()
         {
@@ -255,14 +259,14 @@ public sealed class DshChatService : IDshChatService, IDisposable
             }
         }
 
-        public async Task<DshTurnResult> RunAsync(ChatCompleteRequest request, string prompt, AgentStreamEventHandler? onEvent, CancellationToken cancellationToken)
+        public async Task<DshTurnResult> RunAsync(string sessionId, string prompt, AgentStreamEventHandler? onEvent, CancellationToken cancellationToken)
         {
             Touch();
             await _turnGate.WaitAsync(cancellationToken);
             try
             {
                 var runtime = _runtime ??= await DshJsonRpcRuntime.StartAsync(_workspacePath, _settings, cancellationToken);
-                return await runtime.RunAsync($"aiagent-{request.SessionId}", prompt, onEvent, cancellationToken);
+                return await runtime.RunAsync(sessionId, prompt, onEvent, cancellationToken);
             }
             catch
             {
@@ -580,7 +584,6 @@ public sealed class DshChatService : IDshChatService, IDisposable
             var sessionRootValue = configuration["Dsh:SessionRoot"];
             if (string.IsNullOrWhiteSpace(sessionRootValue)) throw new InvalidOperationException("DeepSeek Harness requires Dsh:SessionRoot.");
             var sessionRoot = Path.GetFullPath(sessionRootValue);
-            Directory.CreateDirectory(sessionRoot);
             var permissionMode = (configuration["Dsh:PermissionMode"] ?? "read-only").Trim();
             if (permissionMode is not "read-only" and not "workspace-write" and not "danger-full-access") throw new InvalidOperationException("Dsh:PermissionMode must be read-only, workspace-write, or danger-full-access.");
             if (permissionMode == "danger-full-access"
@@ -598,7 +601,7 @@ public sealed class DshChatService : IDshChatService, IDisposable
                 throw new InvalidOperationException("DeepSeek Harness requires Dsh:ApiKey or DEEPSEEK_API_KEY for the deepseek-official provider.");
             }
             var seconds = int.TryParse(configuration["Dsh:RuntimeLeaseSeconds"], out var configuredSeconds) ? Math.Clamp(configuredSeconds, 30, 600) : 90;
-            var maxSessions = int.TryParse(configuration["Dsh:MaxSessionsPerUser"], out var configuredMaxSessions) ? Math.Clamp(configuredMaxSessions, 1, 10) : 10;
+            var maxSessions = DshChatService.MaxSessionsPerUser(configuration);
             return new DshRuntimeSettings(command.Trim(), configPath, provider.Trim(), model.Trim(), apiKey, baseUrl, permissionMode, sessionRoot, TimeSpan.FromSeconds(seconds), maxSessions);
         }
 
@@ -649,11 +652,15 @@ internal static class DshCommandLocator
         return configured ?? DefaultCommand;
     }
 
+    internal static bool CanLocate(string command) => TryResolveExistingPath(command) != null;
+
     private static string? TryResolveExistingPath(string candidate)
     {
         try
         {
             if (Path.IsPathRooted(candidate)) return File.Exists(candidate) ? Path.GetFullPath(candidate) : null;
+            if ((candidate.Contains(Path.DirectorySeparatorChar) || candidate.Contains(Path.AltDirectorySeparatorChar)) && File.Exists(candidate))
+                return Path.GetFullPath(candidate);
 
             var extensions = OperatingSystem.IsWindows() && string.IsNullOrEmpty(Path.GetExtension(candidate))
                 ? new[] { string.Empty, ".cmd", ".exe", ".bat" }

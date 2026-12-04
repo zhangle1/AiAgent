@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BarChart3, BellRing, Bot, Boxes, Code2, FileUp, GitBranch, Home, Settings2, ShieldCheck } from "lucide-react";
+import { Activity, BarChart3, BellRing, Bot, Boxes, Code2, FileUp, GitBranch, Home, Settings2, ShieldCheck } from "lucide-react";
 import { MODEL_SERVICE_CONFIGS } from "@/components/settings/models/model-service-config";
 import { useI18n } from "@/i18n/I18nProvider";
 
@@ -17,12 +17,13 @@ export function SettingsShell({ children }: { children: React.ReactNode }) {
   const onUsagePage = pathname?.startsWith("/settings/usage");
   const onUploadsPage = pathname?.startsWith("/settings/uploads");
   const onAdminPage = pathname?.startsWith("/settings/admin");
+  const onAdminHealthPage = pathname === "/settings/admin/health";
   const onAdminAgentProvidersPage = pathname?.startsWith("/settings/admin/agents");
   const onAdminPushPage = pathname?.startsWith("/settings/admin/push");
   const currentService = MODEL_SERVICE_CONFIGS.find((item) => item.href === pathname);
 
   return (
-    <main className="mx-auto min-h-screen max-w-7xl px-6 py-9">
+    <main className={`mx-auto min-h-screen max-w-7xl px-6 ${onAdminHealthPage ? "pb-9 pt-[72px] lg:pt-9" : "py-9"}`}>
       <nav className="mb-8 flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border)] bg-white/80 px-2 py-1.5 text-[12px] text-[var(--muted-foreground)] shadow-sm">
         <Link href="/settings" className="inline-flex items-center gap-1 rounded-md px-2 py-1 hover:bg-[var(--muted)] hover:text-[var(--foreground)]">
           <Home size={14} />
@@ -90,6 +91,12 @@ export function SettingsShell({ children }: { children: React.ReactNode }) {
           <>
             <span>/</span>
             <span className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold text-black"><BellRing size={14}/>推送模块</span>
+          </>
+        )}
+        {onAdminHealthPage && (
+          <>
+            <span>/</span>
+            <span aria-current="page" className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold text-black"><Activity size={14} />系统健康度</span>
           </>
         )}
         {currentService && (

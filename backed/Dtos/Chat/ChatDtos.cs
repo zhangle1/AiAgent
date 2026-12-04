@@ -8,8 +8,10 @@ namespace AiAgent.Backend.Dtos.Chat;
 /// </summary>
 public sealed class ChatCompleteRequest
 {
+    [JsonIgnore] internal long? SavedAssistantMessageId { get; set; }
     [JsonPropertyName("delivery_intent")] public string? DeliveryIntent { get; set; }
     [JsonPropertyName("resume_queued")] public bool ResumeQueued { get; set; }
+    [JsonIgnore] internal bool CanvasQueuedRecovery { get; set; }
     [JsonIgnore] internal List<Services.Chat.CodexBookChapter> BookChapters { get; set; } = [];
     [JsonIgnore] internal string? BookDirectory { get; set; }
     internal bool HasBookSelection => string.Equals(Agent?.Trim(), "codex", StringComparison.OrdinalIgnoreCase)
@@ -188,6 +190,9 @@ public sealed class ChatCompleteRequest
     /// <summary>Server-owned isolated maintenance workspace; never accepted from HTTP JSON.</summary>
     [JsonIgnore]
     public string? MaintenanceWorkspacePath { get; set; }
+
+    [JsonIgnore]
+    internal string? CanvasSteerTargetCommandId { get; set; }
 
     /// <summary>
     /// Server-only resolved image paths. This field must never be accepted from or returned to the browser.

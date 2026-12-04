@@ -25,7 +25,7 @@ public sealed partial class CodexChatService : IChatGoalControl
         if (goal == null) return null;
         var running = _goalExecutions.ContainsKey(GoalKey(userId, sessionId));
         // A process restart cannot be interpreted as successful completion or automatic resume.
-        if (!running && goal.Status == "active" && !(_activeSessionsByUser.TryGetValue(userId, out var sessions) && sessions.ContainsKey(sessionId)))
+        if (!running && goal.Status == "active" && !HasActiveSession(userId, sessionId))
         {
             IDisposable recovery;
             try { recovery = AcquireActiveSession(userId, sessionId); }

@@ -2,10 +2,19 @@
 
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Archive, ChevronUp, ExternalLink, Filter, FolderGit2, History, LayoutDashboard, LayoutTemplate, ListTodo, LoaderCircle, Lock, Map as MapIcon, MessageSquare, MousePointer2, PanelLeftClose, PanelLeftOpen, Pencil, Pin, Play, Plus, Route, Search, Square, Trash2, WandSparkles, X } from "lucide-react";
+import { Activity, Archive, ChevronUp, ExternalLink, Filter, FolderGit2, History, LayoutDashboard, LayoutTemplate, ListTodo, LoaderCircle, Lock, Map as MapIcon, Maximize, MessageSquare, Minus, MousePointer2, PanelLeftClose, PanelLeftOpen, Pencil, Pin, Play, Plus, Route, Search, Square, Trash2, WandSparkles, X } from "lucide-react";
 import { KnowledgeChatHome } from "@/components/chat/KnowledgeChatHome";
 import { PromptTemplateCanvasPicker } from "@/components/prompt-templates/PromptTemplateCanvasPicker";
 import { useChatStreams, type ChatStreamRecord } from "@/components/chat/ChatStreamProvider";
+import { CanvasCollaboration, canvasTaskDependencies, collaborationAgentLabel, collaborationRunActive, collaborationTaskLabel, type CanvasCollaborationPanel } from "@/components/work-canvas/CanvasCollaboration";
+import { canFollowup } from "@/components/work-canvas/CanvasCollaborationFollowup";
+import { CanvasRunParticipants, CanvasRunSummary } from "@/components/work-canvas/CanvasRunOverview";
+import { CanvasProviderStatus, CanvasProviderStatusDialog } from "@/components/work-canvas/CanvasProviderStatus";
+import { CanvasTaskActions } from "@/components/work-canvas/CanvasTaskActions";
+import { CanvasTaskHandoffs } from "@/components/work-canvas/CanvasTaskHandoffs";
+import { CanvasTaskDeliverables } from "@/components/work-canvas/CanvasTaskDeliverables";
+import { CanvasRunMaterials } from "@/components/work-canvas/CanvasMaterialPicker";
+import { useWorkCanvasViewport, type CanvasBounds, type CanvasViewport } from "@/components/work-canvas/useWorkCanvasViewport";
 import type { ChatCompleteRequest } from "@/lib/chat-api";
 import { createSession, deleteSession, listSessions, renameSession, type SessionSummary } from "@/lib/session-api";
 import { getCodeProjects } from "@/lib/code-repository-api";
@@ -15,11 +24,14 @@ import { getCodexModelPolicy } from "@/lib/agent-provider-api";
 import { getSettings } from "@/lib/api";
 import { activeProfile } from "@/lib/settings-types";
 import { addWorkCanvasNode, archiveWorkCanvas, completeWorkflowRunNode, createWorkflowLink, createWorkCanvas, deleteWorkCanvasLink, getWorkCanvas, listWorkCanvases, listWorkflowRuns, prepareWorkflowExecution, registerCompletedWorkflowNode, removeWorkCanvasNode, renameWorkCanvas, saveWorkCanvasLayout, updateWorkCanvasNode } from "@/lib/work-canvas-api";
-import type { NodeExecutionAgent, WorkCanvasNode, WorkCanvasSnapshot, WorkCanvasSummary, WorkflowExecution, WorkflowRun } from "@/lib/work-canvas-types";
+import { previewCollaborationProjectTasks } from "@/lib/work-canvas-api";
+import type { CanvasDispatchCapacity, CollaborationProjectTaskDraft, CollaborationRun, CollaborationTask, NodeExecutionAgent, WorkCanvasNode, WorkCanvasSnapshot, WorkCanvasSummary, WorkflowExecution, WorkflowRun } from "@/lib/work-canvas-types";
 import type { PromptTemplate } from "@/lib/prompt-template-types";
 
 type DragState = {
   id: string;
+  canvasId: string;
+  pointerId: number;
   startX: number;
   startY: number;
   nodeX: number;
@@ -30,7 +42,6 @@ type ConnectionPreview = { sourceId: string; x1: number; y1: number; x2: number;
 type NodeModelOption = { id: string; name: string; agent: NodeExecutionAgent };
 type WorkflowStreamBinding = { canvasId: string; runId: string; nodeId: string };
 type CanvasInteractionMode = "drag" | "connect";
-type CanvasViewport = { left: number; top: number; width: number; height: number };
 
 const CANVAS_WIDTH = 2400;
 const CANVAS_HEIGHT = 1400;
@@ -62,6 +73,10 @@ function nodeModelOptions(node: WorkCanvasNode, codexModels: NodeModelOption[], 
 }
 
 export function WorkCanvasPage() {
+  return <CanvasProviderStatus><WorkCanvas /></CanvasProviderStatus>;
+}
+
+function WorkCanvas() {
   const searchParams = useSearchParams();
   const { streams, cancelStream, startStream } = useChatStreams();
   const [canvases, setCanvases] = useState<WorkCanvasSummary[]>([]);
@@ -83,6 +98,7 @@ export function WorkCanvasPage() {
   const [leftWidth, setLeftWidth] = useState(256);
   const [rightWidth, setRightWidth] = useState(720);
   const [leftOpen, setLeftOpen] = useState(true);
+  const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false);
   const [rightPinned, setRightPinned] = useState(true);
   const [sessionContextMenu, setSessionContextMenu] = useState<{ node: WorkCanvasNode; x: number; y: number } | null>(null);
   const [renamingNode, setRenamingNode] = useState<WorkCanvasNode | null>(null);
@@ -91,7 +107,8 @@ export function WorkCanvasPage() {
   const [sessionRenaming, setSessionRenaming] = useState(false);
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
-  const [taskDialogOpen, setTaskDialogOpen] = useState(false);
+  const [taskDialogMode, setTaskDialogMode] = useState<"sessions" | "collaboration" | null>(null);
+  const [projectTaskDraft, setProjectTaskDraft] = useState<{ canvasId: string; draft: CollaborationProjectTaskDraft }>();
   const [tasks, setTasks] = useState<ProjectTask[]>([]);
   const [tasksLoading, setTasksLoading] = useState(false);
   const [taskDialogError, setTaskDialogError] = useState("");
@@ -103,6 +120,10 @@ export function WorkCanvasPage() {
   const [workflowNode, setWorkflowNode] = useState<WorkCanvasNode | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [workflowRuns, setWorkflowRuns] = useState<WorkflowRun[]>([]);
+  const [collaboration, setCollaboration] = useState<{ canvasId: string; runs: CollaborationRun[] }>();
+  const [inspectedRunUpdate, setInspectedRunUpdate] = useState<{ canvasId: string; run: CollaborationRun }>();
+  const [canvasRun, setCanvasRun] = useState<{ canvasId: string; runId: string | null }>();
+  const [runPanel, setRunPanel] = useState<CanvasCollaborationPanel & { canvasId: string }>();
   const [historyLoading, setHistoryLoading] = useState(false);
   const [codexModelOptions, setCodexModelOptions] = useState<NodeModelOption[]>([]);
   const [llmModelOptions, setLlmModelOptions] = useState<NodeModelOption[]>([]);
@@ -111,12 +132,26 @@ export function WorkCanvasPage() {
   const [interactionMode, setInteractionMode] = useState<CanvasInteractionMode>("drag");
   const [formatting, setFormatting] = useState(false);
   const [miniMapVisible, setMiniMapVisible] = useState(true);
-  const [canvasViewport, setCanvasViewport] = useState<CanvasViewport>({ left: 0, top: 0, width: 0, height: 0 });
+  const [providerStatusOpen, setProviderStatusOpen] = useState(false);
+  const [dispatchCapacity, setDispatchCapacity] = useState<CanvasDispatchCapacity | null>(null);
   const dragRef = useRef<DragState | null>(null);
+  const savingDrag = useRef(false);
   const connectionRef = useRef<ConnectionPreview | null>(null);
   const workflowStreamsRef = useRef<Record<string, WorkflowStreamBinding>>({});
   const resizeCleanupRef = useRef<(() => void) | null>(null);
-  const canvasAreaRef = useRef<HTMLElement | null>(null);
+  const world = (canvas?.nodes ?? []).reduce<CanvasBounds>((bounds, node) => ({
+    left: Math.min(bounds.left, Math.floor(node.position_x)), top: Math.min(bounds.top, Math.floor(node.position_y)),
+    right: Math.max(bounds.right, node.position_x + NODE_WIDTH + 96),
+    bottom: Math.max(bounds.bottom, node.position_y + NODE_HEIGHT + 128),
+  }), { left: 0, top: 0, right: CANVAS_WIDTH, bottom: CANVAS_HEIGHT });
+  const navigation = useWorkCanvasViewport(canvas?.id, world);
+  const canvasAreaRef = navigation.areaRef;
+  const scaledWidth = (world.right - world.left) * navigation.zoom;
+  const scaledHeight = (world.bottom - world.top) * navigation.zoom;
+  const gridStep = Math.max(12, navigation.zoom * 24);
+  const captureCollaborationRuns = useCallback((canvasId: string, runs: CollaborationRun[]) => setCollaboration({ canvasId, runs }), []);
+  const clearRunPanel = useCallback(() => setRunPanel(undefined), []);
+  const clearProjectTaskDraft = useCallback(() => setProjectTaskDraft(undefined), []);
 
   useEffect(() => {
     try {
@@ -391,9 +426,9 @@ export function WorkCanvasPage() {
       setSessionRenaming(false);
     }
   };
-  const openTaskSessionDialog = () => {
+  const openTaskDialog = (mode: "sessions" | "collaboration") => {
     setActionMenuOpen(false);
-    setTaskDialogOpen(true);
+    setTaskDialogMode(mode);
     setTaskDialogError("");
     setTaskPreview(null);
     setTaskProjectFilter("all");
@@ -401,7 +436,8 @@ export function WorkCanvasPage() {
     setSelectedTaskIds([]);
     setTasksLoading(true);
     void listProjectTasks()
-      .then(setTasks)
+      .then(items => setTasks(mode === "collaboration" && canvas?.scope_project_id != null
+        ? items.filter(task => task.project_id === canvas.scope_project_id) : items))
       .catch((value) => setTaskDialogError(value instanceof Error ? value.message : "加载任务列表失败，请稍后重试。"))
       .finally(() => setTasksLoading(false));
   };
@@ -459,7 +495,7 @@ export function WorkCanvasPage() {
       setCanvas(nextCanvas);
       setSessions(await listSessions());
       setSelectedId(nextCanvas.nodes.find((node) => result.sessions.some((item) => item.session.id === node.session_id))?.id ?? null);
-      setTaskDialogOpen(false);
+      setTaskDialogMode(null);
       setSelectedTaskIds([]);
     } catch (value) {
       setTaskDialogError(value instanceof Error ? value.message : "创建会话失败，请稍后重试。");
@@ -467,44 +503,99 @@ export function WorkCanvasPage() {
       setCreatingTaskSessions(false);
     }
   };
+  const createProjectTaskDraft = async () => {
+    if (!canvas || selectedTaskIds.length === 0) return;
+    setCreatingTaskSessions(true);
+    setTaskDialogError("");
+    try {
+      const draft = await previewCollaborationProjectTasks(canvas.id, selectedTaskIds);
+      setTaskDialogMode(null);
+      setTaskPreview(null);
+      setProjectTaskDraft({ canvasId: canvas.id, draft });
+    } catch (value) {
+      setTaskDialogError(value instanceof Error ? value.message : "生成分工草稿失败，请稍后重试。");
+    } finally {
+      setCreatingTaskSessions(false);
+    }
+  };
+  const refreshCollaborationNodes = async (canvasId: string, run: CollaborationRun) => {
+    try {
+      const updated = await getWorkCanvas(canvasId);
+      setCanvas(current => current?.id === canvasId && current.version <= updated.version ? updated : current);
+      setCanvasRun({ canvasId, runId: run.id });
+      setSelectedLinkId(null);
+      setInteractionMode("drag");
+      setSessions(current => {
+        const existing = new Set(current.map(session => session.id));
+        return [...updated.nodes.filter(node => !existing.has(node.session_id)).map(node => node.session), ...current];
+      });
+      await refreshList();
+    } catch {
+      setError("协同运行已更新。重新打开画布可刷新任务节点和会话。");
+    }
+  };
   const beginDrag = (event: React.PointerEvent, node: WorkCanvasNode) => {
-    if (interactionMode !== "drag") return;
+    if (!canvas || interactionMode !== "drag" || !event.isPrimary || event.button !== 0 || savingDrag.current || formatting ||
+      (event.target as Element).closest("button, a, input, select")) return;
+    const point = navigation.point(event.clientX, event.clientY);
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
     dragRef.current = {
       id: node.id,
-      startX: event.clientX,
-      startY: event.clientY,
+      canvasId: canvas.id,
+      pointerId: event.pointerId,
+      startX: point.x,
+      startY: point.y,
       nodeX: node.position_x,
       nodeY: node.position_y,
     };
   };
+
+  const dragPosition = (event: React.PointerEvent, drag: DragState) => {
+    const point = navigation.point(event.clientX, event.clientY);
+    return {
+      position_x: Math.max(world.left, drag.nodeX + Math.round((point.x - drag.startX) * 100) / 100),
+      position_y: Math.max(world.top, drag.nodeY + Math.round((point.y - drag.startY) * 100) / 100),
+    };
+  };
+
+  const showNodePosition = (drag: DragState, position: { position_x: number; position_y: number }) => {
+    setCanvas(current => current?.id === drag.canvasId ? {
+      ...current,
+      nodes: current.nodes.map(node => node.id === drag.id ? { ...node, ...position } : node)
+    } : current);
+  };
   const moveDrag = (event: React.PointerEvent) => {
     const drag = dragRef.current;
-    if (!drag || !canvas) return;
-    const x = Math.max(0, drag.nodeX + event.clientX - drag.startX);
-    const y = Math.max(0, drag.nodeY + event.clientY - drag.startY);
-    setCanvas({
-      ...canvas,
-      nodes: canvas.nodes.map((node) => (node.id === drag.id ? { ...node, position_x: x, position_y: y } : node)),
-    });
+    if (drag?.pointerId === event.pointerId) showNodePosition(drag, dragPosition(event, drag));
   };
-  const endDrag = async () => {
+  const cancelDrag = (event: React.PointerEvent) => {
     const drag = dragRef.current;
+    if (drag?.pointerId !== event.pointerId) return;
     dragRef.current = null;
-    if (!drag || !canvas) return;
-    const node = canvas.nodes.find((x) => x.id === drag.id);
-    if (!node) return;
+    showNodePosition(drag, { position_x: drag.nodeX, position_y: drag.nodeY });
+  };
+  const endDrag = async (event: React.PointerEvent) => {
+    const drag = dragRef.current;
+    if (drag?.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    if (canvas?.id !== drag.canvasId) return;
+    const position = dragPosition(event, drag);
+    showNodePosition(drag, position);
+    if (position.position_x === drag.nodeX && position.position_y === drag.nodeY) return;
+    savingDrag.current = true;
     try {
-      const result = await saveWorkCanvasLayout(canvas.id, canvas.version, [
-        {
-          id: node.id,
-          position_x: node.position_x,
-          position_y: node.position_y,
-        },
-      ]);
-      setCanvas((current) => (current ? { ...current, version: result.version } : current));
+      const result = await saveWorkCanvasLayout(canvas.id, canvas.version, [{ id: drag.id, ...position }]);
+      setCanvas(current => current?.id === drag.canvasId && current.version < result.version ? { ...current, version: result.version } : current);
     } catch {
-      setCanvas(await getWorkCanvas(canvas.id));
+      try {
+        const fresh = await getWorkCanvas(canvas.id);
+        setCanvas(current => current?.id === drag.canvasId && current.version <= fresh.version ? fresh : current);
+      } catch {
+        showNodePosition(drag, { position_x: drag.nodeX, position_y: drag.nodeY });
+        setError("保存节点位置失败，请重试。");
+      }
+    } finally {
+      savingDrag.current = false;
     }
   };
   const startPreparedWorkflow = useCallback((prepared: WorkflowExecution) => {
@@ -534,7 +625,8 @@ export function WorkCanvasPage() {
   };
   useEffect(() => {
     if (!canvas) return;
-    const continueRun = async (event: CustomEvent<{ sessionId?: string; streamId?: string; stopped?: boolean }>, status: "completed" | "failed" | "stopped") => {
+    const continueRun = async (event: CustomEvent<{ sessionId?: string; streamId?: string; stopped?: boolean; commandId?: string }>, status: "completed" | "failed" | "stopped") => {
+      if (event.detail?.commandId?.startsWith("canvas-collaboration-")) return;
       const streamId = event.detail?.streamId;
       const binding = streamId ? workflowStreamsRef.current[streamId] : undefined;
       const node = canvas.nodes.find((item) => item.session_id === event.detail?.sessionId);
@@ -576,33 +668,27 @@ export function WorkCanvasPage() {
       setError(value instanceof Error ? value.message : "建立流程关系失败");
     }
   };
-  const canvasPoint = (clientX: number, clientY: number) => {
-    const area = canvasAreaRef.current;
-    if (!area) return { x: 0, y: 0 };
-    const rect = area.getBoundingClientRect();
-    return { x: clientX - rect.left + area.scrollLeft, y: clientY - rect.top + area.scrollTop };
-  };
-  const updateCanvasViewport = useCallback((element: HTMLElement) => {
-    setCanvasViewport({ left: element.scrollLeft, top: element.scrollTop, width: element.clientWidth, height: element.clientHeight });
-  }, []);
-  useEffect(() => {
-    if (canvasAreaRef.current) updateCanvasViewport(canvasAreaRef.current);
-  }, [canvas?.id, leftOpen, leftWidth, rightWidth, selectedId, updateCanvasViewport]);
-  const navigateMiniMap = (x: number, y: number) => {
-    const area = canvasAreaRef.current;
-    if (!area) return;
-    area.scrollLeft = Math.max(0, Math.min(CANVAS_WIDTH - area.clientWidth, x - area.clientWidth / 2));
-    area.scrollTop = Math.max(0, Math.min(CANVAS_HEIGHT - area.clientHeight, y - area.clientHeight / 2));
-    updateCanvasViewport(area);
+  const fitCanvas = () => {
+    if (!visibleNodes.length) return;
+    const rendered = new Map(Array.from(canvasAreaRef.current?.querySelectorAll<HTMLElement>("[data-canvas-node-id]") ?? [],
+      element => [element.dataset.canvasNodeId, element]));
+    navigation.fit(visibleNodes.reduce<CanvasBounds>((bounds, node) => {
+      const element = rendered.get(node.id);
+      return {
+        left: Math.min(bounds.left, node.position_x), top: Math.min(bounds.top, node.position_y),
+        right: Math.max(bounds.right, node.position_x + (element?.offsetWidth ?? NODE_WIDTH)),
+        bottom: Math.max(bounds.bottom, node.position_y + (element?.offsetHeight ?? NODE_HEIGHT)),
+      };
+    }, { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity }));
   };
   const formatCanvasNodes = async () => {
-    if (!canvas || formatting) return;
+    if (!canvas || formatting || savingDrag.current || dragRef.current) return;
     setFormatting(true);
     setError("");
     try {
       const nodesById = new Map(canvas.nodes.map((node) => [node.id, node]));
       const parents = new Map(canvas.nodes.map((node) => [node.id, [] as string[]]));
-      canvas.edges.forEach((edge) => {
+      displayEdges.forEach((edge) => {
         if (nodesById.has(edge.source_node_id) && nodesById.has(edge.target_node_id)) parents.get(edge.target_node_id)?.push(edge.source_node_id);
       });
       const levelCache = new Map<string, number>();
@@ -630,19 +716,22 @@ export function WorkCanvasPage() {
       );
       const result = await saveWorkCanvasLayout(canvas.id, canvas.version, layout);
       const positionById = new Map(layout.map((item) => [item.id, item]));
-      setCanvas((current) => current ? { ...current, version: result.version, nodes: current.nodes.map((node) => ({ ...node, ...(positionById.get(node.id) ?? {}) })) } : current);
-      navigateMiniMap(0, 0);
+      setCanvas(current => current?.id === canvas.id && current.version < result.version
+        ? { ...current, version: result.version, nodes: current.nodes.map(node => ({ ...node, ...(positionById.get(node.id) ?? {}) })) }
+        : current);
     } catch (value) {
       setError(value instanceof Error ? value.message : "整理节点失败");
-      setCanvas(await getWorkCanvas(canvas.id));
+      const fresh = await getWorkCanvas(canvas.id).catch(() => null);
+      if (fresh) setCanvas(current => current?.id === canvas.id && current.version <= fresh.version ? fresh : current);
     } finally {
       setFormatting(false);
     }
   };
   const startConnection = (event: React.PointerEvent<HTMLButtonElement>, node: WorkCanvasNode) => {
+    if (event.button !== 0 || !event.isPrimary) return;
     event.preventDefault();
     event.stopPropagation();
-    const point = canvasPoint(event.clientX, event.clientY);
+    const point = navigation.point(event.clientX, event.clientY);
     event.currentTarget.setPointerCapture(event.pointerId);
     const connection = { sourceId: node.id, x1: point.x, y1: point.y, x2: point.x, y2: point.y };
     connectionRef.current = connection;
@@ -652,7 +741,7 @@ export function WorkCanvasPage() {
     if (!connectionRef.current) return;
     event.preventDefault();
     event.stopPropagation();
-    const point = canvasPoint(event.clientX, event.clientY);
+    const point = navigation.point(event.clientX, event.clientY);
     connectionRef.current = { ...connectionRef.current, x2: point.x, y2: point.y };
     setConnectionPreview(connectionRef.current);
   };
@@ -695,13 +784,43 @@ export function WorkCanvasPage() {
     catch (value) { setError(value instanceof Error ? value.message : "加载流程历史失败"); }
     finally { setHistoryLoading(false); }
   };
+  const canvasRuns = collaboration?.canvasId === canvas?.id ? collaboration?.runs : undefined;
+  const requestedRun = canvasRun?.canvasId === canvas?.id ? canvasRun : undefined;
+  const chosenRun = requestedRun && canvasRuns?.find(run => run.id === requestedRun.runId);
+  const featuredCollaboration = chosenRun ?? canvasRuns?.find(collaborationRunActive) ?? canvasRuns?.[0];
+  const featuredLeadRun = featuredCollaboration?.source_run_id ? canvasRuns?.find(run => run.id === featuredCollaboration.source_run_id) : undefined;
+  const featuredProject = codeProjects.find(project => project.id === featuredCollaboration?.tasks[0]?.project_id);
+  const showDefaultDependencies = featuredCollaboration?.scope === "team" &&
+    (collaborationRunActive(featuredCollaboration) || featuredCollaboration.created_task_nodes || featuredCollaboration.has_dependency_adjustments) &&
+    featuredCollaboration.tasks.some(task => canvas?.nodes.some(node => node.id === task.node_id));
+  const displayedRun = requestedRun ? chosenRun : showDefaultDependencies ? featuredCollaboration : undefined;
+  const activeCollaborationSessions = new Set(canvasRuns?.flatMap(run => run.tasks.filter(task => task.status === "running").map(task => task.session_id)));
+  const collaborationTasks = new Map(featuredCollaboration?.tasks.map(task => [task.node_id, task]));
+  const inspectedTask = selected && collaborationTasks.get(selected.id);
+  const displayEdges = displayedRun?.tasks.flatMap(task => task.depends_on.map(source => ({
+    id: `${source}:${task.node_id}`, source_node_id: source, target_node_id: task.node_id,
+    relation_type: "produces" as const, pending_count: 0,
+  }))) ?? canvas?.edges ?? [];
+
+  function openCollaborationSession(nodeId: string, sessionId: string) {
+    setMobileSessionsOpen(false);
+    if (canvas?.nodes.some(node => node.id === nodeId && node.session_id === sessionId)) setSelectedId(nodeId);
+    else window.location.assign(`/chat?session=${encodeURIComponent(sessionId)}`);
+  }
+
+  function addressCollaborationTask(run: CollaborationRun, task: CollaborationTask) {
+    if (!canvas) return;
+    setMobileSessionsOpen(false);
+    if (!rightPinned || window.matchMedia("(max-width: 1279px)").matches) setSelectedId(null);
+    setRunPanel({ canvasId: canvas.id, runId: run.id, tab: "followup", nodeId: task.node_id, attempt: task.attempt });
+  }
 
   return (
     <div className="flex h-dvh min-h-0 overflow-hidden bg-slate-100">
       <main className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-slate-200 bg-white px-4">
-          <LayoutDashboard size={18} className="text-blue-600" />
-          <select value={canvas?.id ?? ""} onChange={(e) => void openCanvas(e.target.value)} className="max-w-56 rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold">
+        <header className="flex h-14 shrink-0 items-center gap-1 border-b border-slate-200 bg-white px-2 sm:gap-3 sm:px-4 max-lg:h-[72px] max-lg:pl-[72px]">
+          <LayoutDashboard size={18} className="hidden shrink-0 text-blue-600 sm:block" />
+          <select aria-label="选择工作画布" value={canvas?.id ?? ""} onChange={(e) => void openCanvas(e.target.value)} className="min-w-0 max-w-32 rounded-lg border border-slate-200 px-2 py-2 text-sm font-semibold sm:max-w-56 sm:px-3">
             <option value="" disabled>
               选择工作画布
             </option>
@@ -713,7 +832,7 @@ export function WorkCanvasPage() {
           </select>
           <button className="secondary-button" onClick={openCreateDialog}>
             <Plus size={14} />
-            新建画布
+            <span className="sr-only sm:not-sr-only">新建画布</span>
           </button>
           <button className="icon-button" title="重命名画布" disabled={!canvas} onClick={() => void renameCanvas()}>
             <Pencil size={15} />
@@ -723,24 +842,28 @@ export function WorkCanvasPage() {
           </button>
           <button className="secondary-button" disabled={!canvas} onClick={() => void openWorkflowHistory()}>
             <History size={14} />
-            运行历史
+            <span className="sr-only sm:not-sr-only">运行历史</span>
           </button>
-          <div className="ml-auto flex items-center gap-2 text-xs text-slate-500">
+          <div className="ml-auto hidden shrink-0 items-center gap-2 text-xs text-slate-500 md:flex">
             <Activity size={14} />
-            <span>
-              运行槽位 <b className="text-slate-900">{runningCount} / 10</b>
-            </span>
+            {dispatchCapacity && <span>账户协同槽位 <b className="text-slate-900">{dispatchCapacity.in_use} / {dispatchCapacity.user_limit}</b></span>}
+            {runningCount > 0 && <span>浏览器会话 <b className="text-slate-900">{runningCount}</b></span>}
+            {activeCollaborationSessions.size > 0 && <span>本画布协同 <b className="text-slate-900">{activeCollaborationSessions.size}</b> 项进行中</span>}
           </div>
         </header>
-        <div className="flex min-h-0 flex-1">
-          {leftOpen ? (
+        <div className="relative flex min-h-0 flex-1">
+          {(leftOpen || mobileSessionsOpen) ? (
             <>
-              <aside data-canvas-left className="relative shrink-0 border-r border-slate-200 bg-white p-3" style={{ width: leftWidth }}>
+              <aside data-canvas-left className={`shrink-0 border-r border-slate-200 bg-white p-3 md:relative ${leftOpen ? "md:block" : "md:hidden"}
+                ${mobileSessionsOpen ? "max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:shadow-lg" : "max-md:hidden"}`}
+                style={{ width: leftWidth, maxWidth: "calc(100% - 2rem)" }}>
                 <button
                   type="button"
                   onClick={() => {
-                    setLeftOpen(false);
-                    persistPanelState("work-canvas:left-open", "false");
+                    if (window.matchMedia("(min-width: 768px)").matches) {
+                      setLeftOpen(false);
+                      persistPanelState("work-canvas:left-open", "false");
+                    } else setMobileSessionsOpen(false);
                   }}
                   className="absolute right-2 top-2 z-10 grid h-7 w-7 place-items-center rounded-md bg-white text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                   title="收起会话栏"
@@ -762,8 +885,11 @@ export function WorkCanvasPage() {
                     ))}
                   </select>
                 </div>
-                <p className="mt-5 px-1 text-[10px] font-semibold tracking-widest text-slate-400">项目层级 · 会话关系</p>
-                <div className="workspace-scroll mt-2 max-h-[calc(100dvh-190px)] space-y-3 overflow-y-auto pr-1">
+                <div className="workspace-scroll mt-3 max-h-[calc(100dvh-165px)] space-y-3 overflow-y-auto pr-1">
+                  {featuredCollaboration && <CanvasRunParticipants run={featuredCollaboration} sourceRun={featuredLeadRun}
+                    project={featuredProject?.display_name || featuredProject?.name} onOpenSession={openCollaborationSession} onAddress={addressCollaborationTask}
+                    onCheckProviders={() => setProviderStatusOpen(true)} />}
+                  <p className="px-1 text-[10px] font-semibold tracking-widest text-slate-400">项目层级 · 会话关系</p>
                   {nodeTreeGroups.map((group) => (
                     <section key={group.id} className="overflow-hidden rounded-xl border border-slate-100 bg-slate-50/70">
                       <div className="flex items-center gap-2 border-b border-slate-100 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700">
@@ -773,7 +899,7 @@ export function WorkCanvasPage() {
                       </div>
                       <div className="p-1">
                         {group.nodes.map(({ node, depth, inbound, outbound }) => (
-                          <button key={node.id} onClick={() => setSelectedId(node.id)} onContextMenu={(event) => { event.preventDefault(); setSelectedId(node.id); setSessionContextMenu({ node, x: event.clientX, y: event.clientY }); }} className={`flex w-full items-center gap-1.5 rounded-lg py-2 pr-2 text-left text-xs transition ${selectedId === node.id ? "bg-blue-50 text-blue-700" : "hover:bg-white hover:text-slate-900"}`} style={{ paddingLeft: `${8 + Math.min(depth, 4) * 13}px` }} title={`上游 ${inbound} · 下游 ${outbound}`}>
+                          <button key={node.id} onClick={() => { setSelectedId(node.id); setMobileSessionsOpen(false); }} onContextMenu={(event) => { event.preventDefault(); setSelectedId(node.id); setSessionContextMenu({ node, x: event.clientX, y: event.clientY }); }} className={`flex w-full items-center gap-1.5 rounded-lg py-2 pr-2 text-left text-xs transition ${selectedId === node.id ? "bg-blue-50 text-blue-700" : "hover:bg-white hover:text-slate-900"}`} style={{ paddingLeft: `${8 + Math.min(depth, 4) * 13}px` }} title={`上游 ${inbound} · 下游 ${outbound}`}>
                             <span className="w-3 shrink-0 text-center text-slate-300">{depth > 0 ? "↳" : "•"}</span>
                             <StatusDot stream={streamBySession[node.session_id]} />
                             <span className="min-w-0 flex-1 truncate">{node.session.title}</span>
@@ -786,7 +912,7 @@ export function WorkCanvasPage() {
                   {nodeTreeGroups.length === 0 && <p className="px-2 py-6 text-center text-xs text-slate-400">没有匹配的会话节点</p>}
                 </div>
               </aside>
-              <div role="separator" aria-label="调整会话栏宽度" onPointerDown={(event) => beginResize("left", event)} className="z-30 -mx-0.5 w-1 cursor-col-resize bg-transparent transition hover:bg-blue-400" />
+              {leftOpen && <div role="separator" aria-label="调整会话栏宽度" onPointerDown={(event) => beginResize("left", event)} className="z-30 -mx-0.5 hidden w-1 cursor-col-resize bg-transparent transition hover:bg-blue-400 md:block" />}
             </>
           ) : (
             <button
@@ -795,20 +921,47 @@ export function WorkCanvasPage() {
                 setLeftOpen(true);
                 persistPanelState("work-canvas:left-open", "true");
               }}
-              className="m-2 grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-slate-200 bg-white text-slate-500 shadow-sm hover:text-blue-600"
+              className="m-2 hidden h-9 w-9 shrink-0 place-items-center rounded-lg border border-slate-200 bg-white text-slate-500 shadow-sm hover:text-blue-600 md:grid"
               title="展开会话栏"
             >
               <PanelLeftOpen size={17} />
             </button>
           )}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          {canvas && featuredCollaboration && <CanvasRunSummary run={featuredCollaboration}
+            onOpen={() => setRunPanel({ canvasId: canvas.id, runId: featuredCollaboration.id, tab: "tasks" })} />}
+          {canvas && <div role="toolbar" aria-label="画布工具" className="z-30 flex shrink-0 flex-wrap items-center gap-1 border-b border-slate-200 bg-white px-2 py-1">
+            <button type="button" onClick={() => setMobileSessionsOpen(true)} aria-label="打开会话栏" className="icon-button h-8 w-8 md:hidden"><PanelLeftOpen size={15} /></button>
+            {displayedRun && <button type="button" onClick={() => setCanvasRun({ canvasId: canvas.id, runId: null })} title="切回画布连线" className="inline-flex h-8 items-center gap-1 rounded-lg bg-violet-50 px-2 text-xs font-medium text-violet-700"><X size={13} />本次分工</button>}
+            <button type="button" onClick={() => setInteractionMode("drag")} aria-pressed={interactionMode === "drag"} className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition ${interactionMode === "drag" ? "bg-blue-600 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100"}`}><MousePointer2 size={14} />拖拽模式</button>
+            <button type="button" onClick={() => { setCanvasRun({ canvasId: canvas.id, runId: null }); setInteractionMode("connect"); }} aria-pressed={interactionMode === "connect"} className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition ${interactionMode === "connect" ? "bg-blue-600 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100"}`}><Route size={14} />连线模式</button>
+            <button type="button" onClick={() => void formatCanvasNodes()} disabled={formatting} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-slate-600 transition hover:bg-slate-100 disabled:cursor-wait disabled:opacity-50"><WandSparkles size={14} className="text-violet-600" />{formatting ? "整理中…" : "整理排版"}</button>
+            <button type="button" onClick={() => setMiniMapVisible((value) => !value)} aria-pressed={miniMapVisible} className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition ${miniMapVisible ? "bg-slate-100 text-slate-700" : "text-slate-500 hover:bg-slate-100"}`}><MapIcon size={14} />小地图</button>
+            <button type="button" onClick={() => setProviderStatusOpen(true)} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-100"><Activity size={14} />Agent 环境</button>
+            {featuredCollaboration && <>
+              <button type="button" onClick={() => setRunPanel({ canvasId: canvas.id, runId: featuredCollaboration.id, tab: "tasks" })}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100"><ListTodo size={14} />协同任务</button>
+              <button type="button" onClick={() => setRunPanel({ canvasId: canvas.id, runId: featuredCollaboration.id, tab: "activity" })}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100"><Activity size={14} />运行动态</button>
+            </>}
+          </div>}
           <section
             ref={canvasAreaRef}
-            className="workspace-scroll relative min-w-0 flex-1 overflow-auto bg-slate-50"
-            onScroll={(event) => updateCanvasViewport(event.currentTarget)}
-            style={{
-              backgroundImage: "radial-gradient(#cbd5e1 1px, transparent 1px)",
-              backgroundSize: "24px 24px",
-            }}
+            aria-label="工作画布视野"
+            tabIndex={canvas ? 0 : undefined}
+            className={`workspace-scroll relative min-w-0 flex-1 overflow-auto overscroll-contain bg-slate-50 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-400 ${canvas ? navigation.panning ? "touch-none cursor-grabbing select-none" : "touch-none cursor-grab" : ""}`}
+            style={canvas ? {
+              backgroundImage: "radial-gradient(#cbd5e1 1px, transparent 1px)", backgroundSize: `${gridStep}px ${gridStep}px`,
+              backgroundPosition: `${-navigation.viewport.left * navigation.zoom}px ${-navigation.viewport.top * navigation.zoom}px`,
+            } : undefined}
+            onScroll={navigation.syncViewport}
+            onPointerDown={navigation.startPan}
+            onPointerMove={navigation.movePan}
+            onPointerUp={navigation.finishPan}
+            onPointerCancel={navigation.finishPan}
+            onLostPointerCapture={navigation.finishPan}
+            onKeyDown={navigation.handleKeyboard}
           >
             {loading && (
               <div className="absolute inset-0 z-20 grid place-items-center bg-white/70">
@@ -818,42 +971,52 @@ export function WorkCanvasPage() {
             {error && <div className="m-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
             {!loading && !canvas && <Empty onCreate={openCreateDialog} />}{" "}
             {canvas && (
-              <div className="relative h-[1400px] w-[2400px]">
-                <div className="sticky left-4 top-3 z-30 flex w-[min(640px,calc(100%-2rem))] items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/95 p-1.5 shadow-[0_10px_28px_rgba(15,23,42,0.10)] backdrop-blur">
-                  <button type="button" onClick={() => setInteractionMode("drag")} aria-pressed={interactionMode === "drag"} className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition ${interactionMode === "drag" ? "bg-blue-600 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100"}`}><MousePointer2 size={14} />拖拽模式</button>
-                  <button type="button" onClick={() => setInteractionMode("connect")} aria-pressed={interactionMode === "connect"} className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition ${interactionMode === "connect" ? "bg-blue-600 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100"}`}><Route size={14} />连线模式</button>
-                  <span className="mx-0.5 h-5 border-l border-slate-200" />
-                  <button type="button" onClick={() => void formatCanvasNodes()} disabled={formatting} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-slate-600 transition hover:bg-slate-100 disabled:cursor-wait disabled:opacity-50"><WandSparkles size={14} className="text-violet-600" />{formatting ? "整理中…" : "整理排版"}</button>
-                  <button type="button" onClick={() => setMiniMapVisible((value) => !value)} aria-pressed={miniMapVisible} className={`ml-auto inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition ${miniMapVisible ? "bg-slate-100 text-slate-700" : "text-slate-400 hover:bg-slate-100"}`}><MapIcon size={14} />小地图</button>
-                </div>
-                <svg className="absolute inset-0 h-full w-full" aria-label="会话工作流关系">
+              <div className="relative min-h-full min-w-full overflow-hidden" style={{ width: scaledWidth, height: scaledHeight }}>
+              <div data-canvas-world className="absolute origin-top-left" style={{
+                width: world.right - world.left, height: world.bottom - world.top, transform: `scale(${navigation.zoom})`,
+                left: `max(0px, calc((100% - ${scaledWidth}px) / 2))`, top: `max(0px, calc((100% - ${scaledHeight}px) / 2))`,
+              }}>
+                <svg viewBox={`${world.left} ${world.top} ${world.right - world.left} ${world.bottom - world.top}`}
+                  className="absolute inset-0 h-full w-full" aria-label={displayedRun ? "本次分工的任务依赖" : "会话工作流关系"}>
                   <defs><marker id="delivery-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8" fill="none" stroke="#64748b" /></marker></defs>
-                  {canvas.edges.map((edge) => {
+                  {displayEdges.map((edge) => {
                     const source = canvas.nodes.find((node) => node.id === edge.source_node_id);
                     const target = canvas.nodes.find((node) => node.id === edge.target_node_id);
                     if (!source || !target) return null;
                     const { x1, y1, x2, y2 } = linkPoints(source, target);
+                    if (displayedRun) return <g key={edge.id} aria-label={`${source.session.title}到${target.session.title}`}>
+                      <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#7c3aed" strokeWidth="2" markerEnd="url(#delivery-arrow)" pointerEvents="none" />
+                    </g>;
                     const active = selectedLinkId === edge.id;
-                    return <g key={edge.id}><line x1={x1} y1={y1} x2={x2} y2={y2} stroke="transparent" strokeWidth="14" className="cursor-pointer" onClick={(event) => { event.stopPropagation(); setSelectedLinkId(edge.id); }} /><line x1={x1} y1={y1} x2={x2} y2={y2} stroke={active ? "#dc2626" : edge.relation_type === "produces" ? "#2563eb" : "#64748b"} strokeWidth={active ? "2.5" : "1.5"} strokeDasharray="6 7" markerEnd="url(#delivery-arrow)" pointerEvents="none" /><text x={(x1 + x2) / 2} y={(y1 + y2) / 2 - 8} textAnchor="middle" className="pointer-events-none fill-slate-500 text-[11px]">{edge.relation_type === "produces" ? "上游输入" : edge.label || "关联"}</text></g>;
+                    return <g key={edge.id} data-canvas-edge><line x1={x1} y1={y1} x2={x2} y2={y2} stroke="transparent" strokeWidth="14" className="cursor-pointer" onClick={(event) => { event.stopPropagation(); setSelectedLinkId(edge.id); }} /><line x1={x1} y1={y1} x2={x2} y2={y2} stroke={active ? "#dc2626" : edge.relation_type === "produces" ? "#2563eb" : "#64748b"} strokeWidth={active ? "2.5" : "1.5"} strokeDasharray="6 7" markerEnd="url(#delivery-arrow)" pointerEvents="none" /><text x={(x1 + x2) / 2} y={(y1 + y2) / 2 - 8} textAnchor="middle" className="pointer-events-none fill-slate-500 text-[11px]">{edge.relation_type === "produces" ? "上游输入" : edge.label || "关联"}</text></g>;
                   })}
                   {connectionPreview && <line x1={connectionPreview.x1} y1={connectionPreview.y1} x2={connectionPreview.x2} y2={connectionPreview.y2} stroke="#2563eb" strokeWidth="2" strokeDasharray="5 5" markerEnd="url(#delivery-arrow)" pointerEvents="none" />}
                 </svg>
-                {selectedLink && (() => { const source = canvas.nodes.find((node) => node.id === selectedLink.source_node_id); const target = canvas.nodes.find((node) => node.id === selectedLink.target_node_id); if (!source || !target) return null; const { x1, y1, x2, y2 } = linkPoints(source, target); return <button type="button" onClick={() => void removeSelectedLink()} className="absolute z-20 inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-600 shadow-sm hover:bg-rose-50" style={{ left: (x1 + x2) / 2, top: (y1 + y2) / 2 + 6, transform: "translateX(-50%)" }}><Trash2 size={12} />删除连线</button>; })()}
+                {selectedLink && (() => { const source = canvas.nodes.find((node) => node.id === selectedLink.source_node_id); const target = canvas.nodes.find((node) => node.id === selectedLink.target_node_id); if (!source || !target) return null; const { x1, y1, x2, y2 } = linkPoints(source, target); return <button type="button" onClick={() => void removeSelectedLink()} className="absolute z-20 inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-600 shadow-sm hover:bg-rose-50" style={{ left: (x1 + x2) / 2 - world.left, top: (y1 + y2) / 2 - world.top + 6, transform: "translateX(-50%)" }}><Trash2 size={12} />删除连线</button>; })()}
                 {visibleNodes.map((node) => {
                   const stream = streamBySession[node.session_id];
                   const nodeSkills = node.skills ?? [];
+                  const collaborationTask = collaborationTasks.get(node.id);
+                  const hasNewAnnouncement = collaborationTask?.status === "running" &&
+                    (featuredCollaboration?.current_announcement?.version ?? 0) > (collaborationTask.announcement_version ?? 0);
                   const availableNodeModels = nodeModelOptions(node, codexModelOptions, llmModelOptions);
-                  const presetModel = node.model_id ? availableNodeModels.find((model) => model.id === node.model_id)?.name ?? node.model_id : null;
+                  const presetModel = node.agent === "deepseek-harness" ? "DeepSeek Harness（服务端配置）"
+                    : node.model_id ? availableNodeModels.find((model) => model.id === node.model_id)?.name ?? node.model_id : null;
                   return (
                   <article
                     key={node.id}
                     data-canvas-node-id={node.id}
                     onPointerDown={(e) => beginDrag(e, node)}
                     onPointerMove={moveDrag}
-                    onPointerUp={() => void endDrag()}
+                    onPointerUp={event => void endDrag(event)}
+                    onPointerCancel={cancelDrag}
+                    onLostPointerCapture={event => {
+                      cancelDrag(event);
+                      if (connectionRef.current) { connectionRef.current = null; setConnectionPreview(null); }
+                    }}
                     onDoubleClick={() => setSelectedId(node.id)}
                     style={{
-                      transform: `translate(${node.position_x}px, ${node.position_y}px)`,
+                      transform: `translate(${node.position_x - world.left}px, ${node.position_y - world.top}px)`,
                     }}
                     className={`absolute left-0 top-0 w-72 select-none rounded-2xl border bg-white p-4 shadow-sm transition-shadow ${interactionMode === "drag" ? "cursor-grab active:cursor-grabbing" : "cursor-default"} ${selectedId === node.id ? "border-blue-400 shadow-lg shadow-blue-100" : "border-slate-200 hover:shadow-md"}`}
                   >
@@ -876,6 +1039,14 @@ export function WorkCanvasPage() {
                     <button type="button" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); setWorkflowNode(node); }} className="mt-1 block max-w-full truncate text-left text-[11px] text-fuchsia-700 hover:text-fuchsia-900 hover:underline" title="点击选择节点执行模型">预设模型：{presetModel || "沿用会话（点击选择）"}</button>
                     <p className="mt-2 truncate text-[11px] text-blue-700" title={node.role || undefined}>职责：{node.role || "未设置"}</p>
                     <p className="mt-1 truncate text-[11px] text-violet-700" title={nodeSkills.join("、") || undefined}>Skill：{nodeSkills.length > 0 ? nodeSkills.join("、") : "未设置"}</p>
+                    {collaborationTask && <button type="button" data-collaboration-node={node.id} onClick={() => setSelectedId(node.id)}
+                      title="查看协同任务详情" className="mt-1 block max-w-full truncate text-left text-[11px] font-medium text-blue-700 hover:underline">
+                      协同 · {collaborationTaskLabel(collaborationTask)}{hasNewAnnouncement && <span className="ml-2 text-amber-800">有新公告</span>}
+                      {!!collaborationTask.handoffs?.length && <span className="ml-2 text-slate-600">收到 {collaborationTask.handoffs.length} 项交接</span>}
+                      {(collaborationTask.deliverables?.length || collaborationTask.write_artifact) && <span className="ml-2 text-slate-600">
+                        产出 {(collaborationTask.deliverables?.length ?? 0) + Number(Boolean(collaborationTask.write_artifact))} 项
+                      </span>}
+                    </button>}
                     <p className="mt-3 line-clamp-2 min-h-10 text-xs leading-5 text-slate-500">{node.session.last_message || "暂无会话内容"}</p>
                     <div className="mt-3 border-t border-slate-100 pt-3 text-[10px] text-slate-400">
                       {node.session.message_count} 条消息 · {new Date(node.session.updated_at).toLocaleString()}
@@ -884,22 +1055,49 @@ export function WorkCanvasPage() {
                   );
                 })}
               </div>
+              </div>
             )}
-            {canvas && miniMapVisible && <CanvasMiniMap anchorRef={canvasAreaRef} nodes={canvas.nodes} edges={canvas.edges} viewport={canvasViewport} onNavigate={navigateMiniMap} />}
           </section>
+          {!loading && canvas?.nodes.length === 0 && <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-4 pt-12">
+            <div className="pointer-events-auto rounded-xl border border-slate-200 bg-white px-5 py-4 text-center shadow-sm">
+              <p className="mb-3 max-w-xs text-sm text-slate-600">在下方输入目标，让 Lead 拟定分工。批准后在这里查看任务节点和依赖。</p>
+              <button type="button" className="primary-button" onClick={() => openTaskDialog("collaboration")}><ListTodo size={16} />从任务创建草稿</button>
+            </div>
+          </div>}
+          {canvas && <div role="group" aria-label="画布缩放" className="absolute bottom-3 left-3 z-30 flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-1 text-slate-700 shadow-sm">
+            <button type="button" className="icon-button h-7 w-7" onClick={() => navigation.zoomBy(1 / 1.2)} aria-label="缩小画布" title="缩小画布"><Minus size={15} /></button>
+            <span className="min-w-9 text-center text-xs tabular-nums" aria-label="当前画布缩放">{Math.round(navigation.zoom * 100)}%</span>
+            <button type="button" className="icon-button h-7 w-7" onClick={() => navigation.zoomBy(1.2)} aria-label="放大画布" title="放大画布"><Plus size={15} /></button>
+            <button type="button" className="icon-button h-7 w-7" onClick={fitCanvas} disabled={!visibleNodes.length} aria-label="适应画布" title="适应画布"><Maximize size={15} /></button>
+          </div>}
+          {canvas && miniMapVisible && <CanvasMiniMap world={world} nodes={visibleNodes} edges={displayEdges} viewport={navigation.viewport} onNavigate={navigation.centerOn} />}
+          </div>
+          {canvas && <CanvasCollaboration key={canvas.id} canvas={canvas} projects={codeProjects} sessions={sessions} selectedId={selectedId} onAddSession={openSessionPicker} onRunsChange={captureCollaborationRuns}
+            onCapacityChange={setDispatchCapacity}
+            openPanel={runPanel?.canvasId === canvas.id ? runPanel : undefined} onPanelOpened={clearRunPanel}
+            projectTaskDraft={projectTaskDraft?.canvasId === canvas.id ? projectTaskDraft.draft : undefined} onProjectTaskDraftOpened={clearProjectTaskDraft}
+            onTaskNodesApproved={run => void refreshCollaborationNodes(canvas.id, run)}
+            updatedRun={inspectedRunUpdate?.canvasId === canvas.id ? inspectedRunUpdate.run : undefined}
+            onShowRun={runId => {
+              setSelectedLinkId(null);
+              setInteractionMode("drag");
+              setCanvasRun({ canvasId: canvas.id, runId });
+            }}
+            onOpenSession={openCollaborationSession} />}
+          </div>
           {selected && (
             <>
-              <div role="separator" aria-label="调整会话工作区宽度" onPointerDown={(event) => beginResize("right", event)} className="z-30 -mx-0.5 w-1 cursor-col-resize bg-transparent transition hover:bg-blue-400" />
+              {rightPinned && <div role="separator" aria-label="调整会话工作区宽度" onPointerDown={(event) => beginResize("right", event)} className="z-30 -mx-0.5 hidden w-1 cursor-col-resize bg-transparent transition hover:bg-blue-400 xl:block" />}
               <aside
                 data-canvas-right
-                className={`min-w-0 shrink-0 border-l border-slate-200 bg-white shadow-[-8px_0_24px_rgba(15,23,42,0.06)] ${rightPinned ? "relative" : "absolute inset-y-14 right-0 z-40"}`}
+                className={`absolute inset-y-0 right-0 z-40 flex min-w-0 max-w-[calc(100%-2rem)] shrink-0 flex-col border-l border-slate-200 bg-white shadow-[-8px_0_24px_rgba(15,23,42,0.06)] ${rightPinned ? "xl:relative xl:z-auto xl:max-w-[60%]" : ""}`}
                 style={{
-                  width: Math.min(rightWidth, typeof window === "undefined" ? rightWidth : window.innerWidth - 80),
+                  width: rightWidth,
                 }}
               >
                 {(() => {
                   const selectedStream = streamBySession[selected.session_id];
-                  return <div className="flex h-11 items-center gap-2 border-b border-slate-200 bg-white px-3">
+                  return <div className="flex h-11 shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3">
                   <MessageSquare size={15} className="text-blue-600" />
                   <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{selected.session.title}</h2>
                   <span className="hidden max-w-44 truncate text-[11px] text-violet-600 sm:inline" title={selected.model_id ? "节点预设模型" : "节点尚未预设模型"}>{selected.model_id ? `节点预设 · ${nodeModelOptions(selected, codexModelOptions, llmModelOptions).find((model) => model.id === selected.model_id)?.name ?? selected.model_id}` : "节点模型未预设"}</span>
@@ -924,7 +1122,15 @@ export function WorkCanvasPage() {
                   </button>
                 </div>;
                 })()}
-                <div className="h-[calc(100%-2.75rem)] min-h-0 overflow-hidden">
+                {canvas && featuredCollaboration && inspectedTask && <CanvasTaskInspector key={`${featuredCollaboration.id}:${inspectedTask.node_id}:${inspectedTask.attempt}`}
+                  canvasId={canvas.id} run={featuredCollaboration} task={inspectedTask}
+                  projects={codeProjects} onOpenSession={openCollaborationSession}
+                  onChange={run => setInspectedRunUpdate({ canvasId: canvas.id, run })}
+                  onReassigned={run => { setInspectedRunUpdate({ canvasId: canvas.id, run }); void refreshCollaborationNodes(canvas.id, run); }}
+                  onAddress={() => addressCollaborationTask(featuredCollaboration, inspectedTask)}
+                  onOpenNote={() => setRunPanel({ canvasId: canvas.id, runId: featuredCollaboration.id, tab: "activity", noteNodeId: inspectedTask.node_id })}
+                  onOpenRun={() => setRunPanel({ canvasId: canvas.id, runId: featuredCollaboration.id, tab: "tasks" })} />}
+                <div className="min-h-0 flex-1 overflow-hidden">
                   <KnowledgeChatHome embedded embeddedSessionId={selected.session_id} embeddedCodexModelId={nodeExecutionAgent(selected) === "codex" ? selected.model_id : undefined} onEmbeddedCodexModelChange={(modelId) => void saveNodeModel(selected, modelId)} />
                 </div>
               </aside>
@@ -932,6 +1138,7 @@ export function WorkCanvasPage() {
           )}
         </div>
       </main>
+      <CanvasProviderStatusDialog open={providerStatusOpen} onClose={() => setProviderStatusOpen(false)} />
       {pickerOpen && (
         <SessionPicker
           sessions={availableSessions}
@@ -972,53 +1179,48 @@ export function WorkCanvasPage() {
       {sessionContextMenu && <SessionContextMenu node={sessionContextMenu.node} x={sessionContextMenu.x} y={sessionContextMenu.y} onRename={openSessionRename} onDelete={(node) => void deleteNodeSession(node)} />}
       {renamingNode && <RenameSessionDialog name={sessionName} error={sessionRenameError} busy={sessionRenaming} onChange={(value) => { setSessionName(value); setSessionRenameError(""); }} onClose={() => { if (!sessionRenaming) setRenamingNode(null); }} onSubmit={() => void saveSessionRename()} />}
       {workflowNode && canvas && <NodeWorkflowDialog node={workflowNode} modelOptions={workflowModelOptions} onClose={() => setWorkflowNode(null)} onSave={async (payload) => { await updateWorkCanvasNode(canvas.id, workflowNode.id, payload); setCanvas(await getWorkCanvas(canvas.id)); setWorkflowNode(null); }} />}
-      {canvas && <FloatingActions anchorRef={canvasAreaRef} layoutKey={selectedId ?? ""} open={actionMenuOpen} onOpenChange={setActionMenuOpen} onAddExisting={openSessionPicker} onChooseTemplate={openTemplatePicker} onCreateFromTasks={openTaskSessionDialog} />}
+      {canvas && <FloatingActions anchorRef={canvasAreaRef} layoutKey={selectedId ?? ""} open={actionMenuOpen} onOpenChange={setActionMenuOpen} onAddExisting={openSessionPicker} onChooseTemplate={openTemplatePicker} onCreateFromTasks={() => openTaskDialog("sessions")} onCreateTaskDraft={() => openTaskDialog("collaboration")} />}
       {templatePickerOpen && <PromptTemplateCanvasPicker onClose={() => setTemplatePickerOpen(false)} onUsed={useTemplateFromCanvas} />}
-      {taskDialogOpen && <TaskSessionDialog tasks={tasks} loading={tasksLoading} error={taskDialogError} projectFilter={taskProjectFilter} search={taskSearch} selectedTaskIds={selectedTaskIds} busy={creatingTaskSessions} onProjectFilter={setTaskProjectFilter} onSearch={setTaskSearch} onSelectionChange={setSelectedTaskIds} onPreview={setTaskPreview} onClose={() => { if (!creatingTaskSessions) { setTaskDialogOpen(false); setTaskPreview(null); } }} onSubmit={() => void createTaskSessions()} />}
+      {taskDialogMode && <TaskSessionDialog mode={taskDialogMode} tasks={tasks} loading={tasksLoading} error={taskDialogError} projectFilter={taskProjectFilter} search={taskSearch} selectedTaskIds={selectedTaskIds} busy={creatingTaskSessions} onProjectFilter={setTaskProjectFilter} onSearch={setTaskSearch} onSelectionChange={setSelectedTaskIds} onPreview={setTaskPreview} onClose={() => { if (!creatingTaskSessions) { setTaskDialogMode(null); setTaskPreview(null); } }} onSubmit={() => void (taskDialogMode === "collaboration" ? createProjectTaskDraft() : createTaskSessions())} />}
       {taskPreview && <TaskDetailDialog task={taskPreview} onClose={() => setTaskPreview(null)} />}
     </div>
   );
 }
 
-function CanvasMiniMap({ anchorRef, nodes, edges, viewport, onNavigate }: { anchorRef: { current: HTMLElement | null }; nodes: WorkCanvasNode[]; edges: WorkCanvasSnapshot["edges"]; viewport: CanvasViewport; onNavigate: (x: number, y: number) => void }) {
-  const [position, setPosition] = useState({ left: 16, top: 16 });
-  useEffect(() => {
-    const updatePosition = () => {
-      const bounds = anchorRef.current?.getBoundingClientRect();
-      if (!bounds) return;
-      setPosition({ left: Math.max(12, bounds.right - 220), top: Math.max(12, bounds.bottom - 168) });
-    };
-    updatePosition();
-    const observer = typeof ResizeObserver === "undefined" || !anchorRef.current ? null : new ResizeObserver(updatePosition);
-    if (observer && anchorRef.current) observer.observe(anchorRef.current);
-    window.addEventListener("resize", updatePosition);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", updatePosition);
-    };
-  }, [anchorRef, viewport.height, viewport.width]);
+function CanvasMiniMap({ world, nodes, edges, viewport, onNavigate }: { world: CanvasBounds; nodes: WorkCanvasNode[]; edges: WorkCanvasSnapshot["edges"]; viewport: CanvasViewport; onNavigate: (x: number, y: number) => void }) {
+  const width = world.right - world.left;
+  const height = world.bottom - world.top;
+  const nodesById = new Map(nodes.map(node => [node.id, node]));
   const moveViewport = (event: React.MouseEvent<HTMLButtonElement>) => {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    onNavigate(((event.clientX - bounds.left) / bounds.width) * CANVAS_WIDTH, ((event.clientY - bounds.top) / bounds.height) * CANVAS_HEIGHT);
+    const graphic = event.currentTarget.querySelector("svg");
+    const matrix = graphic?.getScreenCTM()?.inverse();
+    if (!matrix || event.detail === 0) {
+      onNavigate(world.left + width / 2, world.top + height / 2);
+      return;
+    }
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix);
+    onNavigate(point.x, point.y);
   };
   return (
-    <div className="fixed z-40 w-52 overflow-hidden rounded-xl border border-slate-300/90 bg-white/95 p-2 shadow-[0_12px_28px_rgba(15,23,42,0.16)] backdrop-blur" style={position}>
+    <div className="absolute bottom-16 right-3 z-30 w-36 max-w-[calc(100%-1.5rem)] overflow-hidden rounded-lg border border-slate-200 bg-white p-2 shadow-sm sm:w-52">
       <div className="mb-1.5 flex items-center gap-1.5 px-0.5 text-[10px] font-semibold tracking-wide text-slate-500"><MapIcon size={12} />画布小地图</div>
       <button type="button" onClick={moveViewport} className="block w-full overflow-hidden rounded-lg bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-400" aria-label="点击跳转画布位置">
-        <svg viewBox={`0 0 ${CANVAS_WIDTH} ${CANVAS_HEIGHT}`} className="block aspect-[12/7] h-auto w-full">
-          <rect width={CANVAS_WIDTH} height={CANVAS_HEIGHT} fill="#f8fafc" />
+        <svg viewBox={`${world.left} ${world.top} ${width} ${height}`} className="block h-24 w-full sm:h-28">
+          <rect x={world.left} y={world.top} width={width} height={height} fill="#f8fafc" />
           {edges.map((edge) => {
-            const source = nodes.find((node) => node.id === edge.source_node_id);
-            const target = nodes.find((node) => node.id === edge.target_node_id);
+            const source = nodesById.get(edge.source_node_id);
+            const target = nodesById.get(edge.target_node_id);
             if (!source || !target) return null;
             const { x1, y1, x2, y2 } = linkPoints(source, target);
             return <line key={edge.id} x1={x1} y1={y1} x2={x2} y2={y2} stroke={edge.relation_type === "produces" ? "#60a5fa" : "#94a3b8"} strokeWidth="10" strokeDasharray="20 20" />;
           })}
           {nodes.map((node) => <rect key={node.id} x={node.position_x} y={node.position_y} width={NODE_WIDTH} height={NODE_HEIGHT} rx="34" fill={node.role ? "#dbeafe" : "#e2e8f0"} stroke="#60a5fa" strokeWidth="8" />)}
-          <rect x={viewport.left} y={viewport.top} width={Math.min(viewport.width, CANVAS_WIDTH)} height={Math.min(viewport.height, CANVAS_HEIGHT)} fill="rgba(37,99,235,0.08)" stroke="#2563eb" strokeWidth="10" />
+          <rect data-minimap-viewport x={Math.max(world.left, viewport.left)} y={Math.max(world.top, viewport.top)}
+            width={Math.max(0, Math.min(world.right, viewport.left + viewport.width) - Math.max(world.left, viewport.left))}
+            height={Math.max(0, Math.min(world.bottom, viewport.top + viewport.height) - Math.max(world.top, viewport.top))}
+            fill="rgba(37,99,235,0.08)" stroke="#2563eb" strokeWidth="2" vectorEffect="non-scaling-stroke" />
         </svg>
       </button>
-      <p className="mt-1.5 px-0.5 text-[10px] text-slate-400">点击任意位置快速定位</p>
     </div>
   );
 }
@@ -1049,6 +1251,7 @@ function NodeWorkflowDialog({ node, modelOptions, onClose, onSave }: { node: Wor
   const [skills, setSkills] = useState(node.skills ?? []);
   const [skillInput, setSkillInput] = useState("");
   const [modelId, setModelId] = useState(node.model_id ?? "");
+  const [agent, setAgent] = useState<NodeExecutionAgent | null>(node.agent ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const codexOptions = modelOptions.filter((model) => model.agent === "codex");
@@ -1068,7 +1271,7 @@ function NodeWorkflowDialog({ node, modelOptions, onClose, onSave }: { node: Wor
     setError("");
     try {
       const selectedModel = modelOptions.find((model) => model.id === modelId);
-      await onSave({ role, skills, agent: selectedModel?.agent ?? null, model_id: modelId || null });
+      await onSave({ role, skills, agent: agent ?? selectedModel?.agent ?? null, model_id: agent === "deepseek-harness" ? null : modelId || null });
     }
     catch (value) { setError(value instanceof Error ? value.message : "保存失败，请稍后重试。"); }
     finally { setBusy(false); }
@@ -1076,16 +1279,32 @@ function NodeWorkflowDialog({ node, modelOptions, onClose, onSave }: { node: Wor
   return <div className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/30 p-4" role="presentation" onMouseDown={onClose}>
     <section className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="node-workflow-title" onMouseDown={(event) => event.stopPropagation()}>
       <div className="flex items-start gap-3"><span className="grid h-10 w-10 place-items-center rounded-xl bg-blue-50 text-blue-600"><Pencil size={18} /></span><div className="min-w-0 flex-1"><h2 id="node-workflow-title" className="text-base font-semibold text-slate-900">配置节点编排</h2><p className="mt-1 truncate text-xs text-slate-500">{node.session.title}</p></div><button type="button" className="icon-button" onClick={onClose} disabled={busy} aria-label="关闭"><X size={16} /></button></div>
-      <label className="mt-5 block text-sm font-medium text-slate-700">
+      <label className="mt-5 block text-sm font-medium text-slate-700">执行 Agent
+        <select value={agent ?? ""} onChange={event => {
+          const next = (event.target.value || null) as NodeExecutionAgent | null;
+          setAgent(next);
+          if (next === "deepseek-harness" || (next && modelOptions.find(model => model.id === modelId)?.agent !== next)) setModelId("");
+        }} className="mt-2 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm">
+          <option value="">沿用会话 Agent</option>
+          <option value="codex">Codex</option>
+          <option value="deepseek-harness">DeepSeek Harness</option>
+          <option value="default">普通模型</option>
+        </select>
+      </label>
+      {agent === "deepseek-harness" ? <p className="mt-2 text-xs text-slate-600">模型由服务端 DeepSeek Harness 配置选择。</p> : <label className="mt-4 block text-sm font-medium text-slate-700">
         执行模型（节点预设）
-        <select value={modelId} onChange={(event) => setModelId(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-50">
+        <select value={modelId} onChange={(event) => {
+          setModelId(event.target.value);
+          const option = modelOptions.find(model => model.id === event.target.value);
+          if (option) setAgent(option.agent);
+        }} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-50">
           <option value="">沿用会话最近模型</option>
           {savedModelIsUnavailable && <option value={modelId}>已保存：{modelId}</option>}
-          {codexOptions.length > 0 && <optgroup label="Codex 本地">{codexOptions.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}</optgroup>}
-          {cloudOptions.length > 0 && <optgroup label="云端模型">{cloudOptions.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}</optgroup>}
+          {(!agent || agent === "codex") && codexOptions.length > 0 && <optgroup label="Codex 本地">{codexOptions.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}</optgroup>}
+          {(!agent || agent === "default") && cloudOptions.length > 0 && <optgroup label="云端模型">{cloudOptions.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}</optgroup>}
         </select>
         <span className="mt-1.5 block text-xs font-normal leading-5 text-slate-500">选择 Codex 模型会同时把该节点设为 Codex 执行；执行时优先采用这里设置的模型。</span>
-      </label>
+      </label>}
       <label className="mt-5 block text-sm font-medium text-slate-700">职责<textarea value={role} onChange={(event) => setRole(event.target.value)} maxLength={2000} rows={3} placeholder="例如：把上游结论整理为可验收的开发任务" className="mt-2 w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-sm leading-6 outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-50" /></label>
       <label className="mt-4 block text-sm font-medium text-slate-700">Skill（可多选、手工填写）<div className="mt-2 rounded-xl border border-slate-200 bg-white p-2 focus-within:border-blue-500 focus-within:ring-4 focus-within:ring-blue-50"><div className="flex flex-wrap gap-1.5">{skills.map((skill) => <span key={skill} className="inline-flex items-center gap-1 rounded-lg bg-violet-50 px-2 py-1 text-xs text-violet-700">{skill}<button type="button" onClick={() => setSkills((items) => items.filter((item) => item !== skill))} aria-label={`移除 Skill：${skill}`} className="text-violet-400 hover:text-rose-600"><X size={12} /></button></span>)}<input value={skillInput} onChange={(event) => setSkillInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === ",") { event.preventDefault(); addSkill(); } }} maxLength={160} placeholder={skills.length ? "继续输入后按 Enter" : "例如：front-creator，按 Enter 添加"} className="h-7 min-w-40 flex-1 border-0 px-1 text-sm outline-none" /></div></div></label>
       <p className="mt-2 text-xs leading-5 text-slate-500">Skill 填写后按 Enter 或逗号添加；按住节点四周的蓝色连接点并拖到另一节点即可连线。</p>
@@ -1164,7 +1383,7 @@ function RenameSessionDialog({ name, error, busy, onChange, onClose, onSubmit }:
   );
 }
 
-function FloatingActions({ anchorRef, layoutKey, open, onOpenChange, onAddExisting, onChooseTemplate, onCreateFromTasks }: { anchorRef: { current: HTMLElement | null }; layoutKey: string; open: boolean; onOpenChange: (value: boolean) => void; onAddExisting: () => void; onChooseTemplate: () => void; onCreateFromTasks: () => void }) {
+function FloatingActions({ anchorRef, layoutKey, open, onOpenChange, onAddExisting, onChooseTemplate, onCreateFromTasks, onCreateTaskDraft }: { anchorRef: { current: HTMLElement | null }; layoutKey: string; open: boolean; onOpenChange: (value: boolean) => void; onAddExisting: () => void; onChooseTemplate: () => void; onCreateFromTasks: () => void; onCreateTaskDraft: () => void }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [position, setPosition] = useState({ right: 20, bottom: 20 });
   useEffect(() => {
@@ -1212,6 +1431,10 @@ function FloatingActions({ anchorRef, layoutKey, open, onOpenChange, onAddExisti
             <span className="grid h-9 w-9 place-items-center rounded-lg bg-violet-50 text-violet-600"><LayoutTemplate size={18} /></span>
             <span><b className="block font-semibold">从模板创建会话</b><span className="mt-0.5 block text-xs text-slate-500">选择模板并填写变量后，预填到新的聊天草稿</span></span>
           </button>
+          <button type="button" role="menuitem" onClick={onCreateTaskDraft} className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm text-slate-700 transition hover:bg-blue-50 hover:text-blue-700 focus:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-blue-200">
+            <span className="grid h-9 w-9 place-items-center rounded-lg bg-blue-50 text-blue-600"><ListTodo size={18} /></span>
+            <span><b className="block font-semibold">从任务创建草稿</b><span className="mt-0.5 block text-xs text-slate-500">核对分工和依赖后批准运行</span></span>
+          </button>
           <button type="button" role="menuitem" onClick={onCreateFromTasks} className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm text-slate-700 transition hover:bg-blue-50 hover:text-blue-700 focus:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-blue-200">
             <span className="grid h-9 w-9 place-items-center rounded-lg bg-blue-50 text-blue-600"><ListTodo size={18} /></span>
             <span><b className="block font-semibold">从任务创建会话</b><span className="mt-0.5 block text-xs text-slate-500">批量选择已关联项目的任务，先写入草稿</span></span>
@@ -1241,7 +1464,7 @@ function TaskDetailDialog({ task, onClose }: { task: ProjectTask; onClose: () =>
   );
 }
 
-function TaskSessionDialog({ tasks, loading, error, projectFilter, search, selectedTaskIds, busy, onProjectFilter, onSearch, onSelectionChange, onPreview, onClose, onSubmit }: { tasks: ProjectTask[]; loading: boolean; error: string; projectFilter: string; search: string; selectedTaskIds: number[]; busy: boolean; onProjectFilter: (value: string) => void; onSearch: (value: string) => void; onSelectionChange: (ids: number[]) => void; onPreview: (task: ProjectTask) => void; onClose: () => void; onSubmit: () => void }) {
+function TaskSessionDialog({ mode, tasks, loading, error, projectFilter, search, selectedTaskIds, busy, onProjectFilter, onSearch, onSelectionChange, onPreview, onClose, onSubmit }: { mode: "sessions" | "collaboration"; tasks: ProjectTask[]; loading: boolean; error: string; projectFilter: string; search: string; selectedTaskIds: number[]; busy: boolean; onProjectFilter: (value: string) => void; onSearch: (value: string) => void; onSelectionChange: (ids: number[]) => void; onPreview: (task: ProjectTask) => void; onClose: () => void; onSubmit: () => void }) {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !busy) onClose();
@@ -1253,6 +1476,10 @@ function TaskSessionDialog({ tasks, loading, error, projectFilter, search, selec
   const normalizedSearch = search.trim().toLowerCase();
   const visibleTasks = tasks.filter((task) => (projectFilter === "all" || String(task.project_id) === projectFilter) && [task.title, task.description, task.work_item_id, task.assignee, task.status].some((value) => value?.toLowerCase().includes(normalizedSearch)));
   const selected = new Set(selectedTaskIds);
+  const isCollaboration = mode === "collaboration";
+  const selectedProjectId = tasks.find(task => selected.has(task.id))?.project_id;
+  const unavailable = (task: ProjectTask) => busy || (isCollaboration && !selected.has(task.id) &&
+    (!task.project_id || selected.size >= 10 || (selected.size > 0 && task.project_id !== selectedProjectId)));
   const toggleTask = (taskId: number) => onSelectionChange(selected.has(taskId) ? selectedTaskIds.filter((id) => id !== taskId) : [...selectedTaskIds, taskId]);
   const toggleVisible = () => {
     const visibleIds = visibleTasks.map((task) => task.id);
@@ -1264,7 +1491,7 @@ function TaskSessionDialog({ tasks, loading, error, projectFilter, search, selec
       <section className="flex max-h-[min(46rem,100dvh)] w-full flex-col rounded-t-3xl bg-white shadow-[0_24px_80px_rgba(15,23,42,0.28)] sm:max-w-3xl sm:rounded-2xl" role="dialog" aria-modal="true" aria-labelledby="task-session-title" onMouseDown={(event) => event.stopPropagation()}>
         <div className="flex items-start gap-3 border-b border-slate-100 px-4 py-4 sm:px-5">
           <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-blue-600"><ListTodo size={20} /></span>
-          <div className="min-w-0 flex-1"><h2 id="task-session-title" className="text-base font-semibold text-slate-900">从任务创建会话</h2><p className="mt-1 text-xs leading-5 text-slate-500">每项任务将创建一个关联坤伴项目的空会话；内容和图片只进入草稿，不会自动发送或执行。</p></div>
+          <div className="min-w-0 flex-1"><h2 id="task-session-title" className="text-base font-semibold text-slate-900">{isCollaboration ? "从任务创建草稿" : "从任务创建会话"}</h2><p className="mt-1 text-xs leading-5 text-slate-500">{isCollaboration ? "选择同一项目下最多 10 项任务。任务文字会填入分工草稿，批准时才创建会话并派单。" : "每项任务将创建一个关联坤伴项目的空会话；内容和图片只进入草稿，不会自动发送或执行。"}</p></div>
           <button type="button" onClick={onClose} disabled={busy} className="grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40" aria-label="关闭"><X size={17} /></button>
         </div>
         <div className="grid gap-2 border-b border-slate-100 p-4 sm:grid-cols-[12rem_minmax(0,1fr)] sm:px-5">
@@ -1273,13 +1500,43 @@ function TaskSessionDialog({ tasks, loading, error, projectFilter, search, selec
         </div>
         {error && <p role="alert" className="mx-4 mt-4 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700 sm:mx-5">{error}</p>}
         <div className="workspace-scroll min-h-0 flex-1 overflow-y-auto px-4 py-3 sm:px-5">
-          {!loading && visibleTasks.length > 0 && <label className="mb-2 flex cursor-pointer items-center gap-2 px-2 py-1 text-xs font-medium text-slate-500"><input type="checkbox" checked={visibleTasks.every((task) => selected.has(task.id))} onChange={toggleVisible} /> 全选当前筛选结果（{visibleTasks.length}）</label>}
-          {loading ? <div className="grid h-48 place-items-center text-sm text-slate-500"><LoaderCircle className="animate-spin text-blue-600" /></div> : visibleTasks.length === 0 ? <p className="py-12 text-center text-sm text-slate-400">没有符合条件的已关联任务。</p> : <div className="space-y-1">{visibleTasks.map((task) => <div key={task.id} className="flex items-center gap-3 rounded-xl border border-transparent p-3 hover:border-blue-100 hover:bg-blue-50/60"><label className="flex min-w-0 flex-1 cursor-pointer items-start gap-3"><input type="checkbox" checked={selected.has(task.id)} onChange={() => toggleTask(task.id)} className="mt-1" /><span className="min-w-0 flex-1"><b className="block truncate text-sm text-slate-800">{task.title}</b><span className="mt-1 block truncate text-xs text-slate-500">{task.project_name || "未命名项目"}{task.work_item_id ? ` · #${task.work_item_id}` : ""}{task.status ? ` · ${task.status}` : ""}</span>{task.description && <span className="mt-1 block truncate text-xs text-slate-500">{task.description}</span>}</span></label><button type="button" onClick={() => onPreview(task)} className="shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium text-blue-600 hover:bg-blue-100 focus:outline-none focus:ring-2 focus:ring-blue-200">查看详情</button></div>)}</div>}
+          {!isCollaboration && !loading && visibleTasks.length > 0 && <label className="mb-2 flex cursor-pointer items-center gap-2 px-2 py-1 text-xs font-medium text-slate-500"><input type="checkbox" disabled={busy} checked={visibleTasks.every((task) => selected.has(task.id))} onChange={toggleVisible} /> 全选当前筛选结果（{visibleTasks.length}）</label>}
+          {loading ? <div className="grid h-48 place-items-center text-sm text-slate-500"><LoaderCircle className="animate-spin text-blue-600" /></div> : visibleTasks.length === 0 ? <p className="py-12 text-center text-sm text-slate-400">没有符合条件的已关联任务。</p> : <div className="space-y-1">{visibleTasks.map((task) => <div key={task.id} className="flex items-center gap-3 rounded-xl border border-transparent p-3 hover:border-blue-100 hover:bg-blue-50/60"><label className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 has-disabled:cursor-default has-disabled:opacity-60"><input type="checkbox" disabled={unavailable(task)} checked={selected.has(task.id)} onChange={() => toggleTask(task.id)} className="mt-1" /><span className="min-w-0 flex-1"><b className="block truncate text-sm text-slate-800">{task.title}</b><span className="mt-1 block truncate text-xs text-slate-500">{task.project_name || "未命名项目"}{task.work_item_id ? ` · #${task.work_item_id}` : ""}{task.status ? ` · ${task.status}` : ""}</span>{task.description && <span className="mt-1 block truncate text-xs text-slate-500">{task.description}</span>}</span></label><button type="button" disabled={busy} onClick={() => onPreview(task)} className="shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium text-blue-600 hover:bg-blue-100 focus:outline-none focus:ring-2 focus:ring-blue-200">查看详情</button></div>)}</div>}
         </div>
-        <div className="flex flex-col-reverse gap-2 border-t border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between sm:px-5"><span className="text-xs text-slate-500">已选择 <b className="text-slate-800">{selectedTaskIds.length}</b> 项任务</span><div className="flex flex-col-reverse gap-2 sm:flex-row"><button type="button" onClick={onClose} disabled={busy} className="h-10 rounded-lg px-4 text-sm font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-40">取消</button><button type="button" onClick={onSubmit} disabled={busy || selectedTaskIds.length === 0} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:bg-slate-300">{busy && <LoaderCircle size={16} className="animate-spin" />}{busy ? "正在创建…" : `创建 ${selectedTaskIds.length} 个草稿会话`}</button></div></div>
+        <div className="flex flex-col-reverse gap-2 border-t border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between sm:px-5"><span className="text-xs text-slate-500">已选择 <b className="text-slate-800">{selectedTaskIds.length}</b> 项任务</span><div className="flex flex-col-reverse gap-2 sm:flex-row"><button type="button" onClick={onClose} disabled={busy} className="h-10 rounded-lg px-4 text-sm font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-40">取消</button><button type="button" onClick={onSubmit} disabled={busy || selectedTaskIds.length === 0} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:bg-slate-300">{busy && <LoaderCircle size={16} className="animate-spin" />}{busy ? "正在准备…" : isCollaboration ? "生成分工草稿" : `创建 ${selectedTaskIds.length} 个草稿会话`}</button></div></div>
       </section>
     </div>
   );
+}
+
+function CanvasTaskInspector({ canvasId, run, task, projects, onChange, onReassigned, onOpenRun, onOpenNote, onAddress, onOpenSession }: {
+  canvasId: string; run: CollaborationRun; task: CollaborationTask;
+  projects: CodeProject[]; onOpenSession: (nodeId: string, sessionId: string) => void;
+  onChange: (run: CollaborationRun) => void; onReassigned: (run: CollaborationRun) => void; onOpenRun: () => void; onOpenNote: () => void; onAddress: () => void;
+}) {
+  const dependencies = canvasTaskDependencies(run, task);
+  const [showApproval, setShowApproval] = useState(false);
+  return <section aria-label="协同任务详情" className="max-h-[40%] shrink-0 space-y-2 overflow-y-auto border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <span role="status" className="font-semibold text-blue-700">{collaborationTaskLabel(task)}</span>
+      <span>{collaborationAgentLabel(task.agent)} · 第 {task.attempt} 次</span>
+      <CanvasTaskActions canvasId={canvasId} run={run} task={task} project={projects.find(project => project.id === task.project_id)} onChange={onChange} onReassigned={onReassigned} />
+      {canFollowup(run, task) && <button type="button" onClick={onAddress} className="rounded-md px-2 py-1 font-medium text-blue-700 hover:bg-blue-50">补充指令</button>}
+      <button type="button" onClick={onOpenNote} className="rounded-md px-2 py-1 font-medium text-blue-700 hover:bg-blue-50">写协作记录</button>
+      <button type="button" onClick={onOpenRun} className="ml-auto rounded-md px-2 py-1 font-medium text-blue-700 hover:bg-blue-50">查看协同运行</button>
+    </div>
+    {dependencies.length > 0 && <p>依赖 {dependencies.map(source => `${source.title}（${collaborationTaskLabel(source)}）`).join("、")}</p>}
+    <CanvasTaskHandoffs canvasId={canvasId} runId={run.id} task={task} onOpenSession={onOpenSession} />
+    <CanvasTaskDeliverables canvasId={canvasId} run={run} task={task} />
+    <a href={`/chat?session=${encodeURIComponent(task.session_id)}`} target="_blank" rel="noopener"
+      className="inline-flex items-center gap-1 text-blue-700 hover:underline"><ExternalLink size={12} />查看原会话</a>
+    {task.error && <p className="text-rose-700">{task.error}</p>}
+    <details onToggle={event => setShowApproval(event.currentTarget.open)}>
+      <summary className="cursor-pointer">批准的任务说明{(run.materials?.length || (run.materials_version ?? 1) > 1) ? "与资料" : ""}</summary>
+      <p className="mt-1 whitespace-pre-wrap break-words">{task.instruction}</p>
+      {showApproval && <CanvasRunMaterials canvasId={canvasId} run={run} projects={projects} pinnedVersion={task.materials_version ?? run.materials_version ?? 1} />}
+    </details>
+  </section>;
 }
 
 function StatusDot({ stream }: { stream?: { status: string; unread: boolean } }) {
@@ -1305,7 +1562,7 @@ function modelLabel(session: SessionSummary, stream?: ChatStreamRecord) {
   const liveEvent = [...(stream?.events ?? [])].reverse().find((event) => event.model || event.model_id);
   const model = liveEvent?.model || liveEvent?.model_id || session.model || session.model_id;
   const agent = stream?.agent || session.agent;
-  const agentLabel = agent === "codex" ? "Codex" : agent === "deepseek-harness" ? "DeepSeek Harness" : agent === "codebuddy" ? "CodeBuddy" : agent;
+  const agentLabel = agent === "codex" ? "Codex" : agent === "deepseek-harness" ? "DeepSeek Harness" : agent === "codebuddy" ? "CodeBuddy" : agent === "default" ? "普通模型" : agent;
   return [agentLabel, model].filter(Boolean).join(" · ") || "模型待确定";
 }
 function Empty({ onCreate }: { onCreate: () => void }) {

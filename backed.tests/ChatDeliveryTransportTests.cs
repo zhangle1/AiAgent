@@ -1,6 +1,8 @@
 using AiAgent.Backend.Services.Chat.Orchestration;
 using Microsoft.Extensions.Hosting;
 using System.IO;
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.Reflection;
 using System.Text;
 using AiAgent.Backend.Tests.Chat;
@@ -13,6 +15,7 @@ using AiAgent.Backend.Entities.Chat;
 using AiAgent.Backend.Services.Auth;
 using AiAgent.Backend.Services.Chat;
 using AiAgent.Backend.Services.Chat.Agentic;
+using AiAgent.Backend.Services.WorkCanvas;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,6 +25,29 @@ namespace AiAgent.Backend.Tests;
 
 public sealed partial class ChatCommandTests
 {
+    [Fact]
+    public async Task CodexEnvironmentCheckRequiresAnAuthenticatedSession()
+    {
+        AuthenticatedUser? signedIn = null;
+        var probes = 0;
+        var auth = Stub<IAuthService>((method, _) => method.Name == "TryGetCurrentUserAsync" ? Task.FromResult(signedIn) : throw new NotSupportedException());
+        var status = new AgentProviderEnvironmentDto { Id = "codex", Installed = true, ChatSupported = true };
+        var environments = Stub<IAgentProviderEnvironmentService>((method, _) =>
+        {
+            Assert.Equal(nameof(IAgentProviderEnvironmentService.GetCodexEnvironmentAsync), method.Name);
+            probes++;
+            return Task.FromResult(status);
+        });
+        var controller = new AgentProviderAppService(environments, null!, null!, null!, null!,
+            new HttpContextAccessor { HttpContext = new DefaultHttpContext() }, auth);
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => controller.GetCodexEnvironment(default));
+        Assert.Equal(0, probes);
+        signedIn = user;
+        Assert.Same(status, await controller.GetCodexEnvironment(default));
+        Assert.Equal(1, probes);
+    }
+
     [Fact]
     public async Task HostedDeliveryMilestoneProbe()
     {
@@ -35,10 +61,29 @@ public sealed partial class ChatCommandTests
         }
         var sessions = Stub<IChatSessionService>(Invoke);
         var deliveries = new ChatDeliveryService(db, sessions);
-        using var services = TransportServices(new DeliveryEngine(), Invoke, sessions, deliveries: deliveries, hosted: true);
+        var engine = new DeliveryEngine();
+        using var services = TransportServices(engine, Invoke, sessions, deliveries: deliveries, hosted: true);
         var worker = services.GetRequiredService<ChatDeliveryWorker>();
         var dispatcher = services.GetRequiredService<IChatDispatcher>();
         var samples = new Dictionary<string, List<double>>();
+        using var canvasMeter = new MeterListener();
+        var canvasDurations = new ConcurrentQueue<(string Stage, double Milliseconds)>();
+        var canvasDeliveries = new ConcurrentQueue<string>();
+        var canvasStarts = new ConcurrentQueue<string>();
+        canvasMeter.InstrumentPublished = (instrument, target) =>
+        {
+            if (instrument.Meter.Name == CanvasCollaborationMetrics.MeterName) target.EnableMeasurementEvents(instrument);
+        };
+        canvasMeter.SetMeasurementEventCallback<double>((_, value, tags, _) =>
+        {
+            if (tags[0].Value is "chat_queue" or "provider_first_content") canvasDurations.Enqueue((tags[0].Value!.ToString()!, value));
+        });
+        canvasMeter.SetMeasurementEventCallback<long>((instrument, _, tags, _) =>
+        {
+            if (instrument.Name == "aiagent.canvas.collaboration.deliveries") canvasDeliveries.Enqueue(tags[0].Value!.ToString()!);
+            if (instrument.Name == "aiagent.canvas.collaboration.provider_starts") canvasStarts.Enqueue(tags[0].Value!.ToString()!);
+        });
+        canvasMeter.Start();
         // Hold the worker at startup, wait for the committed receipt, then close the browser.
         var pending = Request("before-worker"); pending.DeliveryIntent = "queue";
         using var connection = new CancellationTokenSource();
@@ -61,10 +106,13 @@ public sealed partial class ChatCommandTests
             Assert.Equal("delivery_accepted", recovered.First());
             Assert.Contains("content", recovered);
             Assert.Equal("completed", recovered.Last());
+            var canvasCommandId = ChatCommandStore.CanvasCollaborationCommandPrefix + Guid.NewGuid().ToString("N");
+            const string canvasMessage = "synthetic canvas latency fixture";
             for (var i = 0; i < 9; i++)
             {
-                var request = Request("probe-" + i);
+                var request = Request(i == 0 ? canvasCommandId : "probe-" + i);
                 request.DeliveryIntent = "queue";
+                if (i == 0) request.Message = canvasMessage;
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 var events = new List<string>();
                 await dispatcher.DispatchStreamAsync(user, request, null, (item, _) => {
@@ -81,13 +129,96 @@ public sealed partial class ChatCommandTests
                 Assert.Contains("content", events);
                 Assert.Equal("completed", events.Last());
             }
+            var duplicate = Request(canvasCommandId);
+            duplicate.Message = canvasMessage;
+            duplicate.DeliveryIntent = "queue";
+            await dispatcher.DispatchStreamAsync(user, duplicate, null, (_, _) => Task.CompletedTask, _ => Task.FromResult(user), default);
+            var lookupCanvas = Request(canvasCommandId);
+            lookupCanvas.Message = "";
+            lookupCanvas.RecoverOnly = true;
+            await dispatcher.DispatchStreamAsync(user, lookupCanvas, null, (_, _) => Task.CompletedTask, _ => Task.FromResult(user), default);
+
+            Assert.Single(engine.Calls, text => text == canvasMessage);
+            Assert.Equal(new[] { "admitted", "provider_started", "duplicate_blocked" }, canvasDeliveries.ToArray());
+            Assert.Equal("first", Assert.Single(canvasStarts));
+            Assert.Equal(new[] { "chat_queue", "provider_first_content" }, canvasDurations.Select(item => item.Stage));
+            Assert.All(canvasDurations, item => Assert.True(item.Milliseconds >= 0));
         }
         finally { await worker.StopAsync(default); }
+        var health = services.GetRequiredService<ChatDeliveryHealth>().Snapshot();
+        Assert.Equal(0, health.Waiting);
+        Assert.Equal(0, health.Running);
+        Assert.Equal(10, health.Outcomes.Completed);
+        Assert.Equal(10, health.Start.Samples);
+        Assert.Equal(10, health.FirstContent.Samples);
+        Assert.Equal(10, health.Completion.Samples);
         foreach (var (stage, values) in samples)
         {
             values.Sort();
             Console.WriteLine($"hosted / {stage} median={(values[3] + values[4]) / 2:F1} ms (8 warm turns)");
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HostedCanvasRecoveryUsesTheReservedPayloadAndChecksItsScope(bool mismatchedProject)
+    {
+        db.CodeFirst.InitTables(typeof(AiUser), typeof(AiChatDelivery));
+        db.Insertable(new AiUser { Id = user.Id, Username = user.Username }).ExecuteCommand();
+        object? Invoke(MethodInfo method, object?[]? _)
+        {
+            if (method.ReturnType == typeof(Task)) return Task.CompletedTask;
+            if (method.ReturnType == typeof(Task<string>)) return Task.FromResult("");
+            return null;
+        }
+        var sessions = Stub<IChatSessionService>(Invoke);
+        var commandId = ChatCommandStore.CanvasCollaborationCommandPrefix + Guid.NewGuid().ToString("N");
+        var original = Request(commandId);
+        original.Message = "original reserved canvas text";
+        original.DeliveryIntent = "queue";
+        original.ClientRuntimeId = "canvas-collaboration";
+        var earlierProcess = new ChatDeliveryService(db, sessions);
+        var receipt = (await earlierProcess.ReserveAsync(user, original, true, default))!.Receipt();
+        Assert.Equal("queued", Assert.Single(db.Queryable<AiChatDelivery>().ToList()).Status);
+        Assert.Empty(db.Queryable<AiChatCommand>().ToList());
+
+        var deliveries = new ChatDeliveryService(db, sessions);
+        var engine = new DeliveryEngine();
+        using var services = TransportServices(engine, Invoke, sessions, deliveries: deliveries, hosted: true);
+        var worker = services.GetRequiredService<ChatDeliveryWorker>();
+        var dispatcher = services.GetRequiredService<IChatDispatcher>();
+        var resume = Request(commandId);
+        resume.Message = "a regenerated request must not replace the reserved text";
+        resume.ResumeQueued = true;
+        resume.CanvasQueuedRecovery = true;
+        if (mismatchedProject) resume.CodeProjectId = 42;
+        await worker.StartAsync(default);
+        try
+        {
+            var events = new List<AgentStreamEvent>();
+            Task Run() => dispatcher.DispatchStreamAsync(user, resume, null, (item, _) =>
+            {
+                events.Add(item);
+                return Task.CompletedTask;
+            }, _ => Task.FromResult(user), default);
+            if (mismatchedProject)
+            {
+                await Assert.ThrowsAsync<ChatDeliveryException>(Run);
+                Assert.Empty(engine.Calls);
+                Assert.Equal("queued", Assert.Single(db.Queryable<AiChatDelivery>().ToList()).Status);
+            }
+            else
+            {
+                await Run().WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(receipt.Metadata, events[0].Metadata);
+                Assert.Equal("completed", events[^1].Type);
+                Assert.Equal(original.Message, Assert.Single(engine.Calls));
+                Assert.Single(db.Queryable<AiChatCommand>().ToList());
+                Assert.Single(db.Queryable<AiChatDelivery>().ToList());
+            }
+        }
+        finally { await worker.StopAsync(default); }
     }
 
     [Theory]
@@ -301,6 +432,11 @@ public sealed partial class ChatCommandTests
         public async Task<ChatCompleteResponse> CompleteStreamingAsync(ChatCompleteRequest request, AgentStreamEventHandler? emit, CancellationToken ct)
         {
             Calls.Add(request.Message);
+            if (emit is not null && request.CommandId?.StartsWith(ChatCommandStore.CanvasCollaborationCommandPrefix, StringComparison.Ordinal) == true)
+            {
+                await emit(new() { Type = "provider_request_started" }, ct);
+                await emit(new() { Type = "content", Content = "first " }, ct);
+            }
             if (request.Message == "A")
             {
                 using var binding = request.TurnControl!.Bind(() => true, (turn, _) => { Steered.Add(turn); return Task.CompletedTask; });

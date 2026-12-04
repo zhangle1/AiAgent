@@ -1,10 +1,15 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { SettingsProvider, useSettings } from "@/components/settings/SettingsProvider";
 import { SettingsShell } from "@/components/settings/layout/SettingsShell";
 import { useI18n } from "@/i18n/I18nProvider";
 
 export default function SettingsLayout({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  // Operations must remain available when the model settings catalog cannot be loaded.
+  if (pathname === "/settings/admin/health") return <SettingsShell>{children}</SettingsShell>;
+
   return (
     <SettingsProvider>
       <SettingsFrame>{children}</SettingsFrame>

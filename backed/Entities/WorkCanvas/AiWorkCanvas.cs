@@ -11,6 +11,7 @@ public sealed class AiWorkCanvas
     [SugarColumn(IsNullable = true)] public long? ScopeProjectId { get; set; }
     [SugarColumn(ColumnDataType = "nvarchar(max)", IsNullable = true)] public string? ViewportJson { get; set; }
     [SugarColumn(IsNullable = true)] public int? Version { get; set; }
+    [SugarColumn(IsNullable = true)] public long? CollaborationSequence { get; set; }
     [SugarColumn(IsNullable = true)] public bool? IsArchived { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;

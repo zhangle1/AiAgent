@@ -202,6 +202,40 @@ public sealed class ChatDeliveryTests : IDisposable
     }
 
     [Fact]
+    public async Task CanvasSteeringRequiresTheExactLiveParentAndNeverFallsThroughToAQueue()
+    {
+        var parentId = ChatCommandStore.CanvasCollaborationCommandPrefix + Guid.NewGuid().ToString("N");
+        var request = Request(parentId);
+        request.CodexSandboxMode = "workspace-write";
+        await using var active = (await Enter(request))!;
+        active.Registered();
+        Assert.False(await _service.CanSteerCanvasAsync(_user, "session", parentId, null, default));
+        var inputs = new List<string>();
+        using (request.TurnControl!.Bind(() => true, (turn, _) => { inputs.Add(turn.Message); return Task.CompletedTask; }))
+        {
+            Assert.True(await _service.CanSteerCanvasAsync(_user, "session", parentId, null, default));
+            var wrong = Request("wrong", "steer");
+            wrong.CanvasSteerTargetCommandId = ChatCommandStore.CanvasCollaborationCommandPrefix + Guid.NewGuid().ToString("N");
+            await Assert.ThrowsAsync<ChatDeliveryException>(() => Enter(wrong));
+            await Assert.ThrowsAsync<ChatDeliveryException>(() => Enter(Request("web-followup", "steer")));
+            var scoped = Request("scoped", "steer");
+            scoped.CodexSandboxMode = "read-only";
+            scoped.CanvasSteerTargetCommandId = parentId;
+            Assert.Equal("steered", (await Enter(scoped))!.Kind);
+            Assert.Equal("steered", (await Enter(scoped))!.Kind);
+            Assert.Equal(["scoped"], inputs);
+            Assert.Equal(["scoped"], _messages);
+        }
+        active.Succeeded = true;
+        await active.DisposeAsync();
+        var late = Request("late", "steer");
+        late.CanvasSteerTargetCommandId = parentId;
+        await Assert.ThrowsAsync<ChatDeliveryException>(() => Enter(late));
+        Assert.Equal(2, _db.Queryable<AiChatDelivery>().Count());
+        Assert.DoesNotContain("CanvasSteerTargetCommandId", System.Text.Json.JsonSerializer.Serialize(late));
+    }
+
+    [Fact]
     public async Task ScopedSteeringPreparesOnlyOnceAndRejectsUnavailableChaptersBeforeHistory()
     {
         var request = Request("A");

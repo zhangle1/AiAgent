@@ -6,6 +6,7 @@ using AiAgent.Backend.Entities.Task;
 using AiAgent.Backend.Services.Admin;
 using AiAgent.Backend.Services.Auth;
 using AiAgent.Backend.Services.Git;
+using AiAgent.Backend.Services.WorkCanvas;
 using Furion.DynamicApiController;
 using Microsoft.AspNetCore.Mvc;
 using SqlSugar;
@@ -23,19 +24,32 @@ public sealed class CodeDeliveryAppService : IDynamicApiController
     private readonly IAuthService _auth;
     private readonly IProjectAccessService _access;
     private readonly ICodeRepositoryGitService _git;
-    public CodeDeliveryAppService(ISqlSugarClient db, IHttpContextAccessor http, IAuthService auth, IProjectAccessService access, ICodeRepositoryGitService git)
-        => (_db, _http, _auth, _access, _git) = (db, http, auth, access, git);
+    private readonly CanvasCollaborationDelivery _canvasDelivery;
+    public CodeDeliveryAppService(ISqlSugarClient db, IHttpContextAccessor http, IAuthService auth, IProjectAccessService access, ICodeRepositoryGitService git,
+        CanvasCollaborationDelivery canvasDelivery)
+        => (_db, _http, _auth, _access, _git, _canvasDelivery) = (db, http, auth, access, git, canvasDelivery);
 
-    [HttpGet]
-    public async Task<IActionResult> List([FromQuery] long? projectId, [FromQuery] long? taskId, CancellationToken token)
+    [HttpGet("")]
+    [HttpGet("list")]
+    public async Task<IActionResult> List([FromQuery] long? projectId, [FromQuery] long? taskId, [FromQuery] long? changeSetId, CancellationToken token)
     {
         var user = await User(token);
         var allowed = _access.GetAccessibleProjectIds(user);
-        var query = _db.Queryable<AiCodeChangeSet>().Where(x => x.IsDeleted != true && x.ProjectId != null && allowed.Contains(x.ProjectId.Value));
+        var query = _db.Queryable<AiCodeChangeSet>().Where(x => (x.IsDeleted == false || x.IsDeleted == null) && x.ProjectId != null && allowed.Contains(x.ProjectId.Value));
         if (projectId.HasValue) query = query.Where(x => x.ProjectId == projectId);
         if (taskId.HasValue) query = query.Where(x => x.TaskId == taskId);
+        if (changeSetId.HasValue) query = query.Where(x => x.Id == changeSetId);
         var rows = query.OrderByDescending(x => x.CreatedAt).Take(100).ToList();
-        return new OkObjectResult(new { change_sets = rows.Select(Dto).ToList() });
+        var ids = rows.Select(row => row.Id).ToArray();
+        var repositories = ids.Length == 0 ? [] : _db.Queryable<AiCodeChangeSetRepository>()
+            .Where(row => row.ChangeSetId.HasValue && ids.Contains(row.ChangeSetId.Value)).OrderBy(row => row.DisplayName).ToList();
+        var bySet = repositories.ToLookup(row => row.ChangeSetId);
+        return new OkObjectResult(new { change_sets = rows.Select(row =>
+        {
+            var dto = Dto(row);
+            dto.Repositories = bySet[row.Id].Select(RepositoryDto).ToList();
+            return dto;
+        }).ToList() });
     }
 
     [HttpGet("{id}")]
@@ -45,7 +59,17 @@ public sealed class CodeDeliveryAppService : IDynamicApiController
         return row is null ? new NotFoundObjectResult(new { message = "变更集不存在。" }) : new OkObjectResult(Detail(row));
     }
 
-    [HttpPost]
+    [HttpGet("{id}/file-diff")]
+    public async Task<IActionResult> FileDiff(long id, [FromQuery] string path, CancellationToken token)
+    {
+        var user = await User(token);
+        try { return new OkObjectResult(await _canvasDelivery.PreviewAsync(id, user, path, token)); }
+        catch (UnauthorizedAccessException) { return new NotFoundObjectResult(new { message = "变更集不存在。" }); }
+        catch (CanvasCollaborationException error) { return new ConflictObjectResult(new { message = error.Message }); }
+    }
+
+    [HttpPost("")]
+    [HttpPost("create")]
     public async Task<IActionResult> Create([FromBody] CreateCodeChangeSetRequest request, CancellationToken token)
     {
         var user = await User(token);
@@ -69,6 +93,8 @@ public sealed class CodeDeliveryAppService : IDynamicApiController
     {
         var row = FindVisible(await User(token), id);
         if (row is null) return new NotFoundObjectResult(new { message = "变更集不存在。" });
+        if (row.Source == CanvasCollaborationDelivery.Source)
+            return new ConflictObjectResult(new { message = "画布变更集由已验收的隔离快照生成。" });
         if (row.Status is "approved" or "delivering" or "delivered") return new ConflictObjectResult(new { message = "已批准或已交付的变更集不能重新生成快照。" });
         if (_db.Queryable<AiRepositoryMaintenanceRun>().Any(x => x.ChangeSetId == id))
             return new ConflictObjectResult(new { message = "养护变更集的编译快照由养护任务生成，请重新执行养护。" });
@@ -91,7 +117,10 @@ public sealed class CodeDeliveryAppService : IDynamicApiController
         row.ApprovalComment = Trim(request.Comment, 1000);
         row.ApprovedAt = DateTime.UtcNow;
         row.UpdatedAt = DateTime.UtcNow;
-        _db.Updateable(row).ExecuteCommand();
+        var approved = _db.Updateable(row)
+            .UpdateColumns(x => new { x.Status, x.ApprovedBy, x.ApprovalComment, x.ApprovedAt, x.UpdatedAt })
+            .Where(x => x.Id == id && x.Status == "pending_approval").ExecuteCommand();
+        if (approved != 1) return new ConflictObjectResult(new { message = "变更集的审批状态已变化。" });
         return new OkObjectResult(Detail(row));
     }
 
@@ -102,13 +131,25 @@ public sealed class CodeDeliveryAppService : IDynamicApiController
         if (!user.CanCommitCode) return new ForbidResult();
         var row = FindVisible(user, id);
         if (row is null) return new NotFoundObjectResult(new { message = "变更集不存在。" });
-        if (row.Status != "approved") return new ConflictObjectResult(new { message = "变更集尚未批准。" });
+        if (row.Source != CanvasCollaborationDelivery.Source && row.Status != "approved")
+            return new ConflictObjectResult(new { message = "变更集尚未批准。" });
         if (_db.Queryable<AiRepositoryMaintenanceRun>().Any(x => x.ChangeSetId == id))
             return new ConflictObjectResult(new { message = "养护变更集使用独立副本，请在代码库养护页面批准并推送。" });
         var gate = Gates.GetOrAdd(row.ProjectId!.Value, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(token);
         try
         {
+            row = FindVisible(user, id);
+            if (row is null) return new NotFoundObjectResult(new { message = "变更集不存在。" });
+            if (row.Source == CanvasCollaborationDelivery.Source)
+            {
+                try { await _canvasDelivery.DeliverAsync(id, user, token); }
+                catch (UnauthorizedAccessException) { return new ForbidResult(); }
+                catch (CanvasCollaborationException error) { return new ConflictObjectResult(new { message = error.Message }); }
+                var delivered = FindVisible(user, id);
+                return delivered is null ? new NotFoundObjectResult(new { message = "变更集不存在。" }) : new OkObjectResult(Detail(delivered));
+            }
+            if (row.Status != "approved") return new ConflictObjectResult(new { message = "变更集尚未批准。" });
             var items = Repositories(row.Id);
             foreach (var item in items)
             {
@@ -178,12 +219,12 @@ public sealed class CodeDeliveryAppService : IDynamicApiController
 
     private AiCodeChangeSet? FindVisible(AuthenticatedUser user, long id)
     {
-        var row = _db.Queryable<AiCodeChangeSet>().First(x => x.Id == id && x.IsDeleted != true);
+        var row = _db.Queryable<AiCodeChangeSet>().First(x => x.Id == id && (x.IsDeleted == false || x.IsDeleted == null));
         return row?.ProjectId is long projectId && _access.CanAccess(user, projectId) ? row : null;
     }
     private List<AiCodeChangeSetRepository> Repositories(long id) => _db.Queryable<AiCodeChangeSetRepository>().Where(x => x.ChangeSetId == id).OrderBy(x => x.DisplayName).ToList();
     private CodeChangeSetDto Detail(AiCodeChangeSet row) { var dto = Dto(row); dto.Repositories = Repositories(row.Id).Select(RepositoryDto).ToList(); return dto; }
-    private static CodeChangeSetDto Dto(AiCodeChangeSet x) => new() { Id=x.Id, ProjectId=x.ProjectId, TaskId=x.TaskId, Title=x.Title, CommitMessage=x.CommitMessage, Status=x.Status, Summary=x.Summary, ErrorSummary=x.ErrorSummary, ApprovedBy=x.ApprovedBy, ApprovalComment=x.ApprovalComment, ApprovedAt=x.ApprovedAt, ValidatedAt=x.ValidatedAt, DeliveredAt=x.DeliveredAt, CreatedAt=x.CreatedAt };
+    private static CodeChangeSetDto Dto(AiCodeChangeSet x) => new() { Id=x.Id, ProjectId=x.ProjectId, TaskId=x.TaskId, Title=x.Title, CommitMessage=x.CommitMessage, Status=x.Status, Source=x.Source, Summary=x.Summary, ErrorSummary=x.ErrorSummary, ApprovedBy=x.ApprovedBy, ApprovalComment=x.ApprovalComment, ApprovedAt=x.ApprovedAt, ValidatedAt=x.ValidatedAt, DeliveredAt=x.DeliveredAt, CreatedAt=x.CreatedAt };
     private static CodeChangeSetRepositoryDto RepositoryDto(AiCodeChangeSetRepository x) => new() { RepositoryId=x.RepositoryId, RepositoryName=x.RepositoryName, DisplayName=x.DisplayName, Branch=x.Branch, SnapshotSha256=x.SnapshotSha256, Files=Read<List<string>>(x.FilesJson), Checks=Read<List<GitDeliveryCheck>>(x.ValidationJson).Select(c => new CodeDeliveryCheckDto(c.Name,c.Passed,c.Message)).ToList(), ValidationStatus=x.ValidationStatus, DeliveryStatus=x.DeliveryStatus, CommitSha=x.CommitSha, SafeOutput=x.SafeOutput };
     private async Task<AuthenticatedUser> User(CancellationToken token) => await _auth.TryGetCurrentUserAsync(_http.HttpContext!, token) ?? throw new UnauthorizedAccessException();
     private static T Read<T>(string? json) where T : new() { try { return string.IsNullOrWhiteSpace(json) ? new T() : JsonSerializer.Deserialize<T>(json) ?? new T(); } catch { return new T(); } }

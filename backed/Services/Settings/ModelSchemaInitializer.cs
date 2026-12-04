@@ -22,14 +22,17 @@ public sealed class ModelSchemaInitializer : IModelSchemaInitializer
 {
     private readonly ISqlSugarClient _db;
     private readonly ILogger<ModelSchemaInitializer> _logger;
+    private readonly StartupSchemaSnapshot? _snapshot;
 
     /// <summary>
     /// 初始化模型设置表结构初始化器，用于启动时补齐数据库表和默认供应商数据。
     /// </summary>
-    public ModelSchemaInitializer(ISqlSugarClient db, ILogger<ModelSchemaInitializer> logger)
+    public ModelSchemaInitializer(ISqlSugarClient db, ILogger<ModelSchemaInitializer> logger, IHostEnvironment? environment = null)
     {
         _db = db;
         _logger = logger;
+        if (environment is not null)
+            _snapshot = new StartupSchemaSnapshot(logger, environment.ContentRootPath, () => StartupSchemaSnapshot.ReadSqlServerFingerprint(db));
     }
 
     /// <summary>
@@ -44,7 +47,35 @@ public sealed class ModelSchemaInitializer : IModelSchemaInitializer
             EnsureChatProjectPreferenceTable();
             EnsureChatSidebarPreferenceTable();
         });
-        RunStage("entity-tables", () => _db.CodeFirst.InitTables(
+        var schemaMatches = false;
+        if (_snapshot is not null) RunStage("schema-fingerprint", () => schemaMatches = _snapshot.MatchesCurrent());
+        if (schemaMatches)
+        {
+            _logger.LogInformation("Database startup table schema already verified for this build.");
+        }
+        else
+        {
+            RunStage("entity-tables", InitEntityTables);
+            RunStage("canvas-tables", () => InitializeTables(typeof(AiWorkCanvas), typeof(AiWorkCanvasNode), typeof(AiWorkCanvasEdge), typeof(AiCanvasDelivery), typeof(AiWorkCanvasRun), typeof(AiWorkCanvasRunNode), typeof(AiWorkCanvasCollaboration), typeof(AiWorkCanvasCollaborationEvent), typeof(AiWorkCanvasWorkspace), typeof(AiWorkCanvasMaterialTurn), typeof(AiWorkCanvasMaterialRevision)));
+        }
+
+        // InitTables creates the table for a new database. Existing tables need
+        // an explicit additive migration because SqlSugar does not reliably add
+        // newly introduced columns to legacy tables.
+        RunStage("additive-columns", () => {
+            EnsureProjectAutoGitUpdateColumns();
+            EnsurePushColumns();
+            EnsureColumns();
+        });
+        RunStage("indexes", EnsureIndexes);
+        RunStage("provider-seed", SeedProviders);
+        if (!schemaMatches && _snapshot is not null) RunStage("schema-snapshot", _snapshot.SaveCurrent);
+        _logger.LogInformation("Database startup initialization completed in {ElapsedMs}ms.", total.ElapsedMilliseconds);
+    }
+
+    private void InitEntityTables()
+    {
+        InitializeTables(
             typeof(AiModelProvider),
             typeof(AiModelProfile),
             typeof(AiModel),
@@ -92,20 +123,24 @@ public sealed class ModelSchemaInitializer : IModelSchemaInitializer
             typeof(AiProjectPushBinding),
             typeof(AiPushOutboxMessage),
             typeof(AiPushAuditLog),
-            typeof(AiDingTalkGroupAgentSession)));
-        RunStage("canvas-tables", () => _db.CodeFirst.InitTables(typeof(AiWorkCanvas), typeof(AiWorkCanvasNode), typeof(AiWorkCanvasEdge), typeof(AiCanvasDelivery), typeof(AiWorkCanvasRun), typeof(AiWorkCanvasRunNode)));
+            typeof(AiDingTalkGroupAgentSession));
+    }
 
-        // InitTables creates the table for a new database. Existing tables need
-        // an explicit additive migration because SqlSugar does not reliably add
-        // newly introduced columns to legacy tables.
-        RunStage("additive-columns", () => {
-            EnsureProjectAutoGitUpdateColumns();
-            EnsurePushColumns();
-            EnsureColumns();
-        });
-        RunStage("indexes", EnsureIndexes);
-        RunStage("provider-seed", SeedProviders);
-        _logger.LogInformation("Database startup initialization completed in {ElapsedMs}ms.", total.ElapsedMilliseconds);
+    private void InitializeTables(params Type[] entities)
+    {
+        // SqlSugar opens a transaction per entity unless the current connection already has one.
+        var ado = _db.Ado;
+        ado.BeginTran();
+        try
+        {
+            _db.CodeFirst.InitTables(entities);
+            ado.CommitTran();
+        }
+        catch
+        {
+            ado.RollbackTran();
+            throw;
+        }
     }
 
     private void RunStage(string stage, Action action)
@@ -135,6 +170,36 @@ IF COL_LENGTH(N'dbo.ai_code_repository', N'ProjectId') IS NULL
 
 IF COL_LENGTH(N'dbo.ai_code_repository', N'GitAccountId') IS NULL
     ALTER TABLE dbo.ai_code_repository ADD GitAccountId BIGINT NULL;
+
+IF OBJECT_ID(N'dbo.ai_work_canvas_collaboration_event', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH(N'dbo.ai_work_canvas_collaboration_event', N'AnnouncementCommandId') IS NULL
+        ALTER TABLE dbo.ai_work_canvas_collaboration_event ADD AnnouncementCommandId NVARCHAR(32) NULL;
+    IF COL_LENGTH(N'dbo.ai_work_canvas_collaboration_event', N'AnnouncementVersion') IS NULL
+        ALTER TABLE dbo.ai_work_canvas_collaboration_event ADD AnnouncementVersion INT NULL;
+    IF COL_LENGTH(N'dbo.ai_work_canvas_collaboration_event', N'AnnouncementText') IS NULL
+        ALTER TABLE dbo.ai_work_canvas_collaboration_event ADD AnnouncementText NVARCHAR(2000) NULL;
+    IF COL_LENGTH(N'dbo.ai_work_canvas_collaboration_event', N'AnnouncementAuthor') IS NULL
+        ALTER TABLE dbo.ai_work_canvas_collaboration_event ADD AnnouncementAuthor NVARCHAR(128) NULL;
+    IF COL_LENGTH(N'dbo.ai_work_canvas_collaboration_event', N'FollowupId') IS NULL
+        ALTER TABLE dbo.ai_work_canvas_collaboration_event ADD FollowupId NVARCHAR(32) NULL;
+END
+
+IF OBJECT_ID(N'dbo.ai_work_canvas_workspace', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH(N'dbo.ai_work_canvas_workspace', N'ChangeSetId') IS NULL
+        ALTER TABLE dbo.ai_work_canvas_workspace ADD ChangeSetId BIGINT NULL;
+    IF COL_LENGTH(N'dbo.ai_work_canvas_workspace', N'DeliveryCheckoutId') IS NULL
+        ALTER TABLE dbo.ai_work_canvas_workspace ADD DeliveryCheckoutId NVARCHAR(32) NULL;
+    IF COL_LENGTH(N'dbo.ai_work_canvas_workspace', N'DeliveryCommit') IS NULL
+        ALTER TABLE dbo.ai_work_canvas_workspace ADD DeliveryCommit NVARCHAR(64) NULL;
+    IF COL_LENGTH(N'dbo.ai_work_canvas_workspace', N'DeliveryRemoteFingerprint') IS NULL
+        ALTER TABLE dbo.ai_work_canvas_workspace ADD DeliveryRemoteFingerprint NVARCHAR(64) NULL;
+END
+
+IF OBJECT_ID(N'dbo.ai_code_change_set', N'U') IS NOT NULL
+   AND COL_LENGTH(N'dbo.ai_code_change_set', N'Source') IS NULL
+    ALTER TABLE dbo.ai_code_change_set ADD Source NVARCHAR(32) NULL;
 
 IF COL_LENGTH(N'dbo.ai_project_markdown_document', N'DirectoryPath') IS NULL
     ALTER TABLE dbo.ai_project_markdown_document ADD DirectoryPath NVARCHAR(512) NULL;

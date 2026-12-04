@@ -16,6 +16,8 @@ public sealed class AiChatCommand
     public string? Status { get; set; }
     [SugarColumn(IsNullable = true, ColumnDataType = "nvarchar(max)")]
     public string? ProjectIdsJson { get; set; }
+    [SugarColumn(IsNullable = true)]
+    public long? ProviderStartCount { get; set; }
 }
 
 [SugarTable("ai_chat_command_event")]

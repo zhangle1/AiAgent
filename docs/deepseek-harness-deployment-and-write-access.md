@@ -118,6 +118,8 @@ git config --global --get user.email
 
 ## 4. 上线检查顺序
 
+工作画布可在同项目下混用 Codex 与 DeepSeek Harness。节点执行 Agent 选 DeepSeek Harness 后，模型由服务端配置决定。协同启动时以 `DSH_PERMISSION_MODE=read-only` 传入已配置的沙箱策略。实际启动能力以 JSON-RPC 的 `initialize` 和首轮结果为准。部分 SDK 启动器只接受 Cordis 配置路径，版本检测可能留空。
+
 1. 先保持 `Enabled: false`，执行 DSH bin 的 `--version` 并用 `--dump-config` 检查组合配置；不要把 stdout logger 加入 SDK runtime。
 2. 使用无敏感测试仓库，以 `PermissionMode: read-only` 验证文本流、会话复用、停止和进程回收。
 3. 改为 `workspace-write`，验证创建/编辑文件、`git status`、`git diff` 和带 message 的 `git commit`；同时验证对项目根外写入会失败。

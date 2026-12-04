@@ -68,7 +68,8 @@ internal sealed class ChatTurnExecutor(IChatOrchestrator orchestrator, ChatTurnP
             await send(value, token);
         }
 
-        var output = new ChatProviderOutput(trace, Emit, batchText: request.Goal is null && !string.IsNullOrWhiteSpace(request.CommandId));
+        var output = new ChatProviderOutput(trace, Emit, batchText: request.Goal is null && !string.IsNullOrWhiteSpace(request.CommandId),
+            publishProviderStart: request.CommandId?.StartsWith(ChatCommandStore.CanvasCollaborationCommandPrefix, StringComparison.Ordinal) == true);
         try
         {
             if (deliveries is not null)
@@ -83,7 +84,9 @@ internal sealed class ChatTurnExecutor(IChatOrchestrator orchestrator, ChatTurnP
             }
             request.ResumeQueued = false;
 
-            command = (request.RecoverOnly || (request.Goal == null && !string.IsNullOrWhiteSpace(request.CommandId))) ? commands.Begin(request, user) : null;
+            var frozen = preparation.ResolveCanvasMaterials(user, request);
+            command = (request.RecoverOnly || (request.Goal == null && !string.IsNullOrWhiteSpace(request.CommandId)))
+                ? commands.Begin(request, user, frozen?.ProjectIds) : null;
             delivery?.Registered();
             if (command is { IsOwner: false })
             {
@@ -101,7 +104,7 @@ internal sealed class ChatTurnExecutor(IChatOrchestrator orchestrator, ChatTurnP
             cancellationToken = command?.Link(cancellationToken) ?? cancellationToken;
             await Task.Yield(); // Release the dispatcher after the queue position and execution lease are known.
             if (delivery is not null) await Emit(new AgentStreamEvent { Type = "delivery_started" }, cancellationToken);
-            await preparation.PrepareAndRecordUserMessageAsync(user, request, cancellationToken);
+            await preparation.PrepareAndRecordUserMessageAsync(user, request, cancellationToken, frozen);
             await Emit(new AgentStreamEvent { Type = "session_ready" }, cancellationToken);
             request.ServerMemoryContext = await memory.BuildPromptContextAsync(user, request, cancellationToken);
             await TraceAsync(trace?.Complete("auth_session_context"), cancellationToken);
@@ -121,7 +124,9 @@ internal sealed class ChatTurnExecutor(IChatOrchestrator orchestrator, ChatTurnP
             await TraceAsync(trace?.Complete("frontend_push"), cancellationToken);
             await TraceAsync(trace?.Complete("request_completed"), cancellationToken);
             await debugTraceStore.SaveAsync(user, request.SessionId, trace, CancellationToken.None);
-            await Emit(new AgentStreamEvent { Type = "completed" }, cancellationToken);
+            var completed = new AgentStreamEvent { Type = "completed" };
+            if (request.SavedAssistantMessageId is long messageId) completed.Metadata["assistant_message_id"] = messageId;
+            await Emit(completed, cancellationToken);
             if (delivery is not null) delivery.Succeeded = true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

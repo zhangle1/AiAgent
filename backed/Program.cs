@@ -117,8 +117,17 @@ builder.Services.AddSingleton<IMemoryService, MemoryService>();
 builder.Services.AddSingleton<IMemoryCandidateService, MemoryCandidateService>();
 builder.Services.AddHostedService<MemoryCandidateHostedService>();
 builder.Services.AddSingleton<IAdminService, AdminService>();
+builder.Services.AddSingleton<AdminHealthService>();
 builder.Services.AddSingleton<IChatSessionService, ChatSessionService>();
 builder.Services.AddSingleton<IWorkCanvasService, WorkCanvasService>();
+builder.Services.AddSingleton<CanvasCollaborationService>();
+builder.Services.AddSingleton<CanvasCollaborationWakeup>();
+builder.Services.AddSingleton<AgentProviderSessionCapacity>();
+builder.Services.AddSingleton<CanvasDispatchCapacity>();
+builder.Services.AddSingleton<CanvasCollaborationMaterials>();
+builder.Services.AddSingleton<CanvasCollaborationWorkspaces>();
+builder.Services.AddSingleton<CanvasCollaborationDelivery>();
+builder.Services.AddHostedService<CanvasCollaborationWorker>();
 builder.Services.AddSingleton<RepositoryMaintenanceBuildService>();
 builder.Services.AddSingleton<RepositoryMaintenanceService>();
 builder.Services.AddHostedService<RepositoryMaintenanceHostedService>();
@@ -310,6 +319,7 @@ app.Use(async (context, next) =>
             }, context.RequestAborted);
             return;
         }
+        if (context.Request.Path.StartsWithSegments(AdminHealthEndpoint.Route)) context.Features.Set(user);
     }
     await next();
 });
@@ -335,5 +345,6 @@ app.Map("/api/v1/code-repositories/package/ws", async context =>
     await handler.HandleClientAsync(context);
 });
 app.MapGet("/", () => Results.Redirect("/swagger"));
+app.MapGet(AdminHealthEndpoint.Route, AdminHealthEndpoint.ReadAsync);
 app.MapControllers();
 app.Run();
