@@ -157,8 +157,11 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
             {
                 await EmitAsync(onEvent, new AgentStreamEvent { Type = "provider_request_started" }, cancellationToken);
                 await diagnostics.StepAsync("codex_app_server_turn", ct: cancellationToken);
+                var canvasFiles = canvasCommand && CanvasCollaborationService.HasAreaFileAccess(_db, request)
+                    ? (string callId, JsonElement arguments) => CanvasCollaborationService.UseAreaFiles(_db, request, callId, arguments)
+                    : (Func<string, JsonElement, CanvasCollaborationService.AreaFileResult>?)null;
                 result = request.Goal == null
-                    ? await lease.RunAsync(request, model, workspacePath, onEvent, cancellationToken)
+                    ? await lease.RunAsync(request, model, workspacePath, onEvent, cancellationToken, canvasFiles)
                     : await RunGoalRequestAsync(request, model, workspacePath, lease, onEvent, cancellationToken);
                 await diagnostics.StepAsync("codex_app_server_turn", "completed", cancellationToken);
             }
@@ -804,7 +807,9 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
         }
     }
 
-    private static async Task ReadTurnAsync(StreamReader stdout, int requestId, CodexRunState state, AgentStreamEventHandler? onEvent, TimeSpan idleTimeout, CancellationToken cancellationToken)
+    private static async Task ReadTurnAsync(Process process, StreamReader stdout, int requestId, string threadId,
+        CodexRunState state, AgentStreamEventHandler? onEvent, TimeSpan idleTimeout, CancellationToken cancellationToken,
+        Func<string, JsonElement, CanvasCollaborationService.AreaFileResult>? canvasFiles = null)
     {
         var requestAccepted = false;
         var turnCompleted = false;
@@ -812,9 +817,11 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
         {
             using var document = await ReadMessageAsync(stdout, idleTimeout, cancellationToken);
             var root = document.RootElement;
-            if (TryGetResponse(root, requestId, out _))
+            if (await RespondToCanvasToolAsync(process, root, threadId, state, canvasFiles, null, cancellationToken)) continue;
+            if (TryGetResponse(root, requestId, out var started))
             {
                 requestAccepted = true;
+                if (started.TryGetProperty("turn", out var turn)) state.ActiveTurnId = ReadString(turn, "id") ?? state.ActiveTurnId;
             }
             else if (await HandleNotificationAsync(root, state, onEvent, cancellationToken))
             {
@@ -1039,7 +1046,8 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
             _pool.Return(worker, reusable: true);
         }
 
-        public async Task<CodexRunState> RunAsync(ChatCompleteRequest request, CodexResolvedModel model, string workspacePath, AgentStreamEventHandler? onEvent, CancellationToken cancellationToken)
+        public async Task<CodexRunState> RunAsync(ChatCompleteRequest request, CodexResolvedModel model, string workspacePath, AgentStreamEventHandler? onEvent,
+            CancellationToken cancellationToken, Func<string, JsonElement, CanvasCollaborationService.AreaFileResult>? canvasFiles = null)
         {
             Touch();
             CodexAppServerWorker? worker = null;
@@ -1047,7 +1055,7 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
             try
             {
                 worker = await _pool.RentAsync(cancellationToken);
-                var result = await worker.RunAsync(request, model, workspacePath, onEvent, cancellationToken);
+                var result = await worker.RunAsync(request, model, workspacePath, onEvent, cancellationToken, canvasFiles);
                 reusable = true;
                 return result;
             }
@@ -1198,7 +1206,7 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
                 {
                     method = "initialize",
                     id = initializeRequestId,
-                    @params = new { clientInfo = new { name = "aiagent", title = "AiAgent", version = "1.0" } }
+                    @params = new { clientInfo = new { name = "aiagent", title = "AiAgent", version = "1.0" }, capabilities = new { experimentalApi = true } }
                 }, cancellationToken);
                 await ReadResponseAsync(worker._stdout, initializeRequestId, new CodexRunState(), null, turnIdleTimeout, cancellationToken);
                 await SendAsync(worker._process, new { method = "initialized" }, cancellationToken);
@@ -1219,7 +1227,8 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
             return await ReadResponseAsync(_stdout, id, new CodexRunState(), null, TimeSpan.FromSeconds(15), token);
         }
 
-        public async Task<CodexRunState> RunAsync(ChatCompleteRequest request, CodexResolvedModel model, string workspacePath, AgentStreamEventHandler? onEvent, CancellationToken cancellationToken)
+        public async Task<CodexRunState> RunAsync(ChatCompleteRequest request, CodexResolvedModel model, string workspacePath, AgentStreamEventHandler? onEvent,
+            CancellationToken cancellationToken, Func<string, JsonElement, CanvasCollaborationService.AreaFileResult>? canvasFiles)
         {
             if (request.GoalRuntime != null) return await RunGoalAsync(request, model, workspacePath, onEvent, cancellationToken);
             if (!IsUsable) throw new InvalidOperationException("Codex app-server worker is unavailable.");
@@ -1230,27 +1239,29 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
             using var cancelRegistration = executionToken.Register(() => TryKillProcess(_process));
             try
             {
+                var conversation = canvasFiles == null ? request.ConversationContext : null;
                 var threadRequestId = NextRequestId();
                 var threadParameters = new Dictionary<string, object?>
                 {
                     ["cwd"] = workspacePath,
                     ["approvalPolicy"] = "never",
                     ["sandbox"] = ToAppServerSandbox(_sandboxMode),
-                    ["ephemeral"] = request.ConversationContext is null,
+                    ["ephemeral"] = conversation is null,
                     ["serviceName"] = "aiagent"
                 };
                 if (!string.IsNullOrWhiteSpace(model.AppServerModelId)) threadParameters["model"] = model.AppServerModelId;
+                if (canvasFiles != null) threadParameters["dynamicTools"] = CanvasAreaTools;
                 var binding = System.Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new {
                     workspacePath, _sandboxMode, model.AppServerModelId, model.ReasoningEffort, model.ProfileName, model.Definition.Id,
                     Selection = CodexConversationContext.SelectionKey(request)
                 }))));
-                var resumedThread = request.ConversationContext?.LoadThread(binding);
+                var resumedThread = conversation?.LoadThread(binding);
                 if (resumedThread is not null) { threadParameters.Remove("ephemeral"); threadParameters["threadId"] = resumedThread; }
                 await SendAsync(_process, new { method = resumedThread is null ? "thread/start" : "thread/resume", id = threadRequestId, @params = threadParameters }, executionToken);
                 var threadResponse = await ReadResponseAsync(_stdout, threadRequestId, state, onEvent, _turnIdleTimeout, executionToken);
                 var threadId = ReadRequiredString(threadResponse, "thread", "id");
                 if (resumedThread is not null && resumedThread != threadId) throw new InvalidOperationException("原生会话恢复返回了不同绑定，未继续执行。");
-                request.ConversationContext?.SaveThread(binding, threadId);
+                conversation?.SaveThread(binding, threadId);
 
                 var turnRequestId = NextRequestId();
                 await SendAsync(_process, new
@@ -1268,8 +1279,8 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
                         sandboxPolicy = new { type = ToAppServerSandboxPolicy(_sandboxMode) }
                     }
                 }, executionToken);
-                if (request.TurnControl is { } control) await ReadSteerableTurnAsync(turnRequestId, threadId, state, control, onEvent, executionToken);
-                else await ReadTurnAsync(_stdout, turnRequestId, state, onEvent, _turnIdleTimeout, executionToken);
+                if (request.TurnControl is { } control) await ReadSteerableTurnAsync(turnRequestId, threadId, state, control, onEvent, executionToken, canvasFiles);
+                else await ReadTurnAsync(_process, _stdout, turnRequestId, threadId, state, onEvent, _turnIdleTimeout, executionToken, canvasFiles);
                 return state;
             }
             catch (OperationCanceledException) when (turnTimeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)

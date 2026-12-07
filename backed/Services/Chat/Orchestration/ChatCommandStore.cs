@@ -44,6 +44,7 @@ public sealed class ChatCommandStore(ISqlSugarClient database)
     }
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     internal static string Key(string userId, string commandId) => Hash(userId + ":" + commandId);
+    internal static bool IsCurrentRunning(AiChatCommand command) => command.Status == "running" && command.InstanceId == InstanceId;
 
     public Lease? Begin(ChatCompleteRequest request, AuthenticatedUser user, IReadOnlyCollection<long>? materialProjectIds = null)
     {

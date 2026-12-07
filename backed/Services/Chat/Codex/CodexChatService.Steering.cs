@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using AiAgent.Backend.Services.Chat.Agentic;
+using AiAgent.Backend.Services.WorkCanvas;
 
 namespace AiAgent.Backend.Services.Chat;
 
@@ -9,7 +10,8 @@ public sealed partial class CodexChatService
     private sealed partial class CodexAppServerWorker
     {
         private async Task ReadSteerableTurnAsync(int requestId, string threadId, CodexRunState state, CodexTurnControl control,
-            AgentStreamEventHandler? onEvent, CancellationToken ct)
+            AgentStreamEventHandler? onEvent, CancellationToken ct,
+            Func<string, JsonElement, CanvasCollaborationService.AreaFileResult>? canvasFiles)
         {
             var responses = new ConcurrentDictionary<int, TaskCompletionSource<JsonElement>>();
             using var books = new CodexBookDirectories();
@@ -42,7 +44,9 @@ public sealed partial class CodexChatService
                 {
                     using var message = await ReadMessageAsync(_stdout, _turnIdleTimeout, ct);
                     var root = message.RootElement;
-                    if (root.TryGetProperty("id", out var responseId) && responseId.TryGetInt32(out var id) && responses.TryRemove(id, out var pending))
+                    if (await RespondToCanvasToolAsync(_process, root, threadId, state, canvasFiles, writes, ct)) continue;
+                    if (root.TryGetProperty("id", out var responseId) && responseId.ValueKind == JsonValueKind.Number &&
+                        responseId.TryGetInt32(out var id) && responses.TryRemove(id, out var pending))
                     {
                         try { if (TryGetResponse(root, id, out var value)) pending.TrySetResult(value.Clone()); }
                         catch (Exception ex) { pending.TrySetException(ex); }

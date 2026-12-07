@@ -11,22 +11,28 @@ export type CanvasDelivery = { id: string; link_id?: string | null; source_sessi
 export type WorkCanvasSnapshot = WorkCanvasSummary & { viewport?: { x?: number; y?: number; zoom?: number } | null; nodes: WorkCanvasNode[]; edges: WorkCanvasEdge[] };
 
 export type CollaborationScope = "lead" | "team" | "node";
-export type CollaborationAssignment = { node_id: string; instruction: string; expected_deliverable?: string | null; depends_on?: string[]; write_repository_id?: number | null; project_task_id?: number; task_snapshot_sha256?: string; title?: string; agent?: string };
+export type CollaborationAssignment = { node_id: string; instruction: string; expected_deliverable?: string | null; area?: string | null; read_areas?: string[] | null; depends_on?: string[]; write_repository_id?: number | null; project_task_id?: number; task_snapshot_sha256?: string; title?: string; agent?: string };
 export type CollaborationProjectTask = { node_id: string; project_task_id: number; title: string; instruction: string; task_snapshot_sha256: string };
 export type CollaborationProjectTaskDraft = { project_id: number; goal: string; tasks: CollaborationProjectTask[] };
 export type CanvasMaterialKind = "task" | "message" | "document" | "change_set" | "note";
 export type CanvasMaterialReference = { kind: CanvasMaterialKind; id?: string | null; project_id?: number | null; repository_name?: string | null; path?: string | null; snapshot_sha256?: string | null };
 export type CanvasMaterialSnapshot = { reference: CanvasMaterialReference; title: string; source: string; text: string; truncated: boolean; session_id?: string | null };
-export type CollaborationApproval = { command_id: string; goal: string; scope: CollaborationScope; tasks: CollaborationAssignment[]; source_run_id?: string; acceptance?: string; materials?: CanvasMaterialReference[]; new_lead_project_id?: number; announcement_lead_node_id?: string; dependency_lead_node_id?: string; max_parallel_tasks?: number };
+export type CollaborationApproval = { command_id: string; goal: string; scope: CollaborationScope; tasks: CollaborationAssignment[]; source_run_id?: string; acceptance?: string; materials?: CanvasMaterialReference[]; new_lead_project_id?: number; announcement_lead_node_id?: string; dependency_lead_node_id?: string; max_parallel_tasks?: number; area_files?: boolean };
 export type CanvasDispatchCapacity = { in_use: number; user_limit: number; codex_limit: number; deepseek_limit: number;
   codex_chat_sessions?: number; deepseek_chat_sessions?: number };
 export type CollaborationLeadDraft = { source_run_id: string; goal: string; tasks: CollaborationAssignment[]; acceptance?: string | null; materials?: CanvasMaterialSnapshot[] | null; new_tasks_project_id?: number };
 export type CollaborationStatus = "running" | "paused" | "stopping" | "stopped" | "failed" | "uncertain" | "completed" | "accepted";
 export type CanvasTaskDeliverable = { id: string; title: string; kind: "report" | "test_evidence"; content_sha256: string; truncated: boolean };
+export type CanvasTaskObservation = {
+  events: { sequence: number; kind: "content" | "done" | "provider_request_started" | "tool" | "tool_result" | "completed" | "error" | "cancelled"; text?: string | null; truncated?: boolean }[];
+  next_after: number; has_more: boolean; watching: boolean; status: string;
+};
 export type CanvasTaskHandoff = { node_id: string; session_id: string; title: string; attempt: number; command_id: string;
   message_id: number | null; snapshot_sha256: string | null; includes_diff: boolean; expected_deliverable?: string | null;
+  shared_area?: string | null;
   deliverables?: CanvasTaskDeliverable[] | null };
 export type CollaborationTask = CollaborationAssignment & {
+  live_command_id?: string | null;
   session_id: string;
   title: string;
   agent: NodeExecutionAgent;
@@ -45,6 +51,7 @@ export type CollaborationTask = CollaborationAssignment & {
   announcement_version?: number | null;
   goal_version?: number | null;
   materials_version?: number | null;
+  area_version?: number | null;
 };
 export type CollaborationWriteArtifact = { repository_id: number; base_head: string; snapshot_sha256: string; files: string[]; diff_valid: boolean };
 export type CollaborationDeliveryReceipt = { change_set_id: number; project_id: number; status?: string | null; branch?: string | null; commit_sha?: string | null };
@@ -59,7 +66,9 @@ export type CollaborationFollowup = {
 };
 export type CollaborationFollowupOptions = { attempt: number; can_steer: boolean };
 export type CanvasAcceptanceReceipt = { author: string; accepted_at: string; comment?: string | null };
-export type CollaborationRun = { id: string; version: number; status: CollaborationStatus; goal: string; goal_version?: number; scope: CollaborationScope; created_at: string; tasks: CollaborationTask[]; source_run_id?: string | null; acceptance?: string | null; acceptance_receipt?: CanvasAcceptanceReceipt | null; current_announcement?: CollaborationAnnouncement | null; followups?: CollaborationFollowup[] | null; materials?: CanvasMaterialSnapshot[] | null; materials_version?: number; created_task_nodes?: boolean; announcement_lead_node_id?: string | null; subtask_proposals?: CanvasSubtaskProposal[] | null; dependency_lead_node_id?: string | null; has_dependency_adjustments?: boolean; max_parallel_tasks?: number };
+export type CanvasAreaNote = { id: string; area: string; version: number; text: string; author: string; published_at: string;
+  source_node_id?: string | null; source_attempt?: number | null; file?: string | null };
+export type CollaborationRun = { id: string; version: number; status: CollaborationStatus; goal: string; goal_version?: number; scope: CollaborationScope; created_at: string; tasks: CollaborationTask[]; source_run_id?: string | null; acceptance?: string | null; acceptance_receipt?: CanvasAcceptanceReceipt | null; current_announcement?: CollaborationAnnouncement | null; followups?: CollaborationFollowup[] | null; materials?: CanvasMaterialSnapshot[] | null; materials_version?: number; created_task_nodes?: boolean; announcement_lead_node_id?: string | null; subtask_proposals?: CanvasSubtaskProposal[] | null; dependency_lead_node_id?: string | null; has_dependency_adjustments?: boolean; max_parallel_tasks?: number; area_notes?: CanvasAreaNote[] | null; planning_lead?: { run_id: string; task: CollaborationTask } | null };
 export type CanvasSubtaskProposal = { id: string; title: string; instruction: string; expected_deliverable?: string | null; status: "pending" | "approved" | "dismissed";
   source_node_id: string; source_attempt: number; project_id: number; approved_node_id?: string | null };
 export type CanvasSubtaskDecision = { command_id: string; action: "approve" | "dismiss"; title?: string; instruction?: string; expected_deliverable?: string;

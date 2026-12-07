@@ -3,7 +3,7 @@ import type { GitWorkspaceDiff } from "@/lib/code-repository-types";
 import type { CollaborationProjectTaskDraft } from "@/lib/work-canvas-types";
 import type { CanvasNote, CanvasNoteRequest, CanvasNoteSummary } from "@/lib/work-canvas-types";
 import type { CanvasSubtaskDecision } from "@/lib/work-canvas-types";
-import type { CanvasDispatchCapacity, CanvasTaskReassignment } from "@/lib/work-canvas-types";
+import type { CanvasDispatchCapacity, CanvasTaskObservation, CanvasTaskReassignment } from "@/lib/work-canvas-types";
 import type { CanvasDelivery, CanvasMaterialReference, CanvasMaterialSnapshot, CollaborationAction, CollaborationApproval, CollaborationDeliveryReceipt, CollaborationEventPage, CollaborationFollowupMode, CollaborationFollowupOptions, CollaborationLeadDraft, CollaborationRun, NodeExecutionAgent, WorkCanvasEdge, WorkCanvasNode, WorkCanvasSnapshot, WorkCanvasSummary, WorkflowExecution, WorkflowRun } from "@/lib/work-canvas-types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -35,6 +35,13 @@ export function listCollaborationRuns(canvasId: string, signal?: AbortSignal) {
 export function listCollaborationEvents(canvasId: string, runId: string, after: number, signal: AbortSignal) {
   const query = new URLSearchParams({ run_id: runId, after: String(after) });
   return request<CollaborationEventPage>(`/api/v1/work-canvases/${encodeURIComponent(canvasId)}/collaboration-events?${query}`, { signal });
+}
+export function observeCanvasTask(canvasId: string, runId: string, nodeId: string, attempt: number, after: number, signal: AbortSignal) {
+  return request<CanvasTaskObservation>(`/api/v1/work-canvases/${encodeURIComponent(canvasId)}/collaboration-runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeId)}/attempts/${attempt}/output?after=${after}`, { signal });
+}
+export function appendCanvasAreaNote(canvasId: string, runId: string, note: { command_id: string; area: string; text: string; file?: string; task_id?: string }) {
+  return request<CollaborationRun>(`/api/v1/work-canvases/${encodeURIComponent(canvasId)}/collaboration-runs/${encodeURIComponent(runId)}/area-notes`,
+    { method: "POST", body: JSON.stringify(note) });
 }
 export function getCollaborationLeadDraft(canvasId: string, runId: string) {
   return request<CollaborationLeadDraft>(`/api/v1/work-canvases/${encodeURIComponent(canvasId)}/collaboration-runs/${encodeURIComponent(runId)}/lead-draft`);

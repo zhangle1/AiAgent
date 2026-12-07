@@ -24,7 +24,7 @@ function readView(id: string): View {
   return initialView;
 }
 
-export function useWorkCanvasViewport(canvasId: string | undefined, world: CanvasBounds) {
+export function useWorkCanvasViewport(canvasId: string | undefined, world: CanvasBounds, visible = true) {
   const areaRef = useRef<HTMLElement | null>(null);
   const [zoom, setZoom] = useState(1);
   const [viewport, setViewport] = useState(emptyViewport);
@@ -35,6 +35,7 @@ export function useWorkCanvasViewport(canvasId: string | undefined, world: Canva
   const saveTimer = useRef<number | undefined>(undefined);
   const lastView = useRef<{ canvasId: string | undefined; view: View }>({ canvasId: undefined, view: initialView });
   const lastOrigin = useRef({ left: world.left, top: world.top });
+  const lastArea = useRef<HTMLElement | null>(null);
   const width = world.right - world.left;
   const height = world.bottom - world.top;
 
@@ -99,6 +100,7 @@ export function useWorkCanvasViewport(canvasId: string | undefined, world: Canva
   useLayoutEffect(() => {
     const area = areaRef.current;
     if (!area) return;
+    const remounted = area !== lastArea.current;
     // A restored view is applied after its world has been rendered at the saved scale.
     if (pending.current && pending.current.zoom !== zoom) return;
     appliedZoom.current = zoom;
@@ -106,12 +108,13 @@ export function useWorkCanvasViewport(canvasId: string | undefined, world: Canva
     pending.current = null;
     if (next) {
       scrollToView(area, next);
-    } else if (lastOrigin.current.left !== world.left || lastOrigin.current.top !== world.top) {
+    } else if (remounted || lastOrigin.current.left !== world.left || lastOrigin.current.top !== world.top) {
       scrollToView(area, lastView.current.view);
     }
+    lastArea.current = area;
     lastOrigin.current = { left: world.left, top: world.top };
     syncViewport();
-  }, [scrollToView, syncViewport, world.left, world.top, zoom]);
+  }, [scrollToView, syncViewport, visible, world.left, world.top, zoom]);
 
   useEffect(() => {
     const area = areaRef.current;
@@ -123,15 +126,7 @@ export function useWorkCanvasViewport(canvasId: string | undefined, world: Canva
     const observer = new ResizeObserver(syncViewport);
     observer.observe(area);
     return () => observer.disconnect();
-  }, [syncViewport]);
-
-  useEffect(() => {
-    const area = areaRef.current;
-    if (!area) return;
-    const observer = new ResizeObserver(syncViewport);
-    observer.observe(area);
-    return () => observer.disconnect();
-  }, [syncViewport]);
+  }, [syncViewport, visible]);
 
   const point = (clientX: number, clientY: number) => {
     const area = areaRef.current;

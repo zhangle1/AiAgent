@@ -24,7 +24,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Activity, ArrowUp, BookOpen, Bot, Braces, Check, ChevronDown, ChevronRight, Copy, Eye, FileCode2, FileText, FolderSearch, Globe2, ListTodo, Loader2, Menu, Mic, PanelRight, Plus, RefreshCw, Search, ShieldAlert, ShieldCheck, Sparkles, Square, Terminal, UserRound, X, ZoomIn, ZoomOut } from "lucide-react";
 import { chatImagePreviewUrl, deleteChatFile, deleteChatImage, persistedChatImageUrl, uploadChatDrawing, uploadChatFile, uploadChatImage, type ChatDebugTraceEvent, type ChatFileAttachment, type ChatImageAttachment, type ChatStreamEvent, type CodexSandboxMode } from "@/lib/chat-api";
 import { ChatDeliveryQueue } from "./ChatDeliveryQueue";
-import { useChatStreams, type ChatStreamRecord } from "@/components/chat/ChatStreamProvider";
+import { useChatStreams, type ChatStreamRecord, type ObservedChatDelivery } from "@/components/chat/ChatStreamProvider";
 import { ChatRetryNotice } from "@/components/chat/ChatRetryNotice";
 import { MarkdownMessage } from "@/components/chat/MarkdownMessage";
 import { VisualizationToolbar } from "@/components/chat/visualization/VisualizationToolbar";
@@ -259,7 +259,9 @@ function mergeStreamMessages(items: ChatMessage[], streams: ChatStreamRecord[], 
     const index = next.findIndex((item) => item.id === id);
     if (index >= 0) next[index] = { ...next[index], ...candidate };
     else {
-      const alreadyPersisted = stream.status === "done" && candidate.content.trim().length > 0 && next.some((item) => item.role === "assistant" && item.status === "done" && item.content.trim() === candidate.content.trim());
+      const persistedId = stream.status === "done" ? stream.events.find(event => event.type === "completed")?.metadata?.assistant_message_id : undefined;
+      const alreadyPersisted = stream.status === "done" && next.some(item => item.role === "assistant" && item.status === "done" &&
+        (persistedId != null ? item.id === String(persistedId) : !!candidate.content.trim() && item.content.trim() === candidate.content.trim()));
       if (alreadyPersisted) continue;
       const laterQuestion = stream.status === "error"
         ? next.findIndex(item => item.role === "user" && item.timestamp !== undefined && item.timestamp > stream.observedAt)
@@ -271,7 +273,7 @@ function mergeStreamMessages(items: ChatMessage[], streams: ChatStreamRecord[], 
   return next;
 }
 
-export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embeddedProjectId, embeddedProjectLocked = false, embeddedMessagePrefix, embeddedPrototypeFiles = [], onEmbeddedPrototypeReferenceSelect, embeddedCodexModelId, onEmbeddedCodexModelChange }: { embeddedSessionId?: string | null; embedded?: boolean; embeddedProjectId?: number | null; embeddedProjectLocked?: boolean; embeddedMessagePrefix?: string; embeddedPrototypeFiles?: EmbeddedPrototypeFile[]; onEmbeddedPrototypeReferenceSelect?: (id: number) => void; embeddedCodexModelId?: string | null; onEmbeddedCodexModelChange?: (modelId: string) => void } = {}) {
+export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embeddedProjectId, embeddedProjectLocked = false, embeddedMessagePrefix, embeddedPrototypeFiles = [], onEmbeddedPrototypeReferenceSelect, embeddedCodexModelId, onEmbeddedCodexModelChange, observedCanvasDelivery }: { embeddedSessionId?: string | null; embedded?: boolean; embeddedProjectId?: number | null; embeddedProjectLocked?: boolean; embeddedMessagePrefix?: string; embeddedPrototypeFiles?: EmbeddedPrototypeFile[]; onEmbeddedPrototypeReferenceSelect?: (id: number) => void; embeddedCodexModelId?: string | null; onEmbeddedCodexModelChange?: (modelId: string) => void; observedCanvasDelivery?: ObservedChatDelivery & { stopping?: boolean; onStop?: () => Promise<void> } } = {}) {
   const { t } = useI18n();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -489,6 +491,14 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   const projections = useMemo(() => new WeakMap<ChatStreamEvent, StreamProjection>(), [t]);
   const displayMessages = useMemo(() => mergeStreamMessages(messages, sessionStreams, t, projections), [messages, sessionStreams, t, projections]);
   const sending = sessionStreams.some((stream) => stream.status === "streaming" && !stream.deliveryState);
+  const watchedCommandId = observedCanvasDelivery?.command_id;
+  const watchedSessionId = observedCanvasDelivery?.session_id;
+  const watchedAgent = observedCanvasDelivery?.agent;
+  useEffect(() => {
+    if (!watchedCommandId || !watchedSessionId || watchedSessionId !== activeSessionId) return;
+    try { observeDelivery({ command_id: watchedCommandId, session_id: watchedSessionId, agent: watchedAgent }); }
+    catch (error) { setError(error instanceof Error ? error.message : "暂时无法接收任务进度。"); }
+  }, [activeSessionId, observeDelivery, watchedAgent, watchedCommandId, watchedSessionId]);
   const [deliveryIntent, setDeliveryIntent] = useState<"queue" | "steer" | "auto">("queue");
   useEffect(() => setDeliveryIntent("queue"), [activeSessionId]);
   const canFollowUp = !embedded && !goalRequest && !sessionStreams.some(stream => stream.status === "streaming" && stream.goalMode);
@@ -658,36 +668,48 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   }, [clearFinishedStreams, requestedNewSessionKey, requestedSessionId, t]);
 
   useEffect(() => {
-    const refreshCompletedSession = (event: Event) => {
+    let generation = 0;
+    let timer: number | undefined;
+    const refreshSessionHistory = (event: Event) => {
       const sessionId = (event as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
       if (!sessionId || sessionId !== activeSessionIdRef.current) return;
-      window.setTimeout(() => {
+      const completion = event.type === "aiagent:chat-stream-complete";
+      const current = ++generation;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
         void getSession(sessionId)
           .then((session) => {
-            if (activeSessionIdRef.current !== session.id) return;
+            if (current !== generation || activeSessionIdRef.current !== session.id) return;
             setSelectedProjectId(session.project_id ?? null);
             setMessages(toHistoryMessages(session));
-            clearFinishedStreams(session.id);
+            if (completion) clearFinishedStreams(session.id);
           })
           .catch(() => {
             // The live stream remains visible; the next session entry retries history loading.
           });
-      }, 300);
+      }, completion ? 300 : 0);
     };
-    window.addEventListener("aiagent:chat-stream-complete", refreshCompletedSession);
-    return () => window.removeEventListener("aiagent:chat-stream-complete", refreshCompletedSession);
+    window.addEventListener("aiagent:chat-stream-complete", refreshSessionHistory);
+    window.addEventListener("aiagent:chat-history-ready", refreshSessionHistory);
+    return () => {
+      generation++;
+      window.clearTimeout(timer);
+      window.removeEventListener("aiagent:chat-stream-complete", refreshSessionHistory);
+      window.removeEventListener("aiagent:chat-history-ready", refreshSessionHistory);
+    };
   }, [clearFinishedStreams]);
 
   useLayoutEffect(() => {
     const container = messagesScrollRef.current;
     if (!container || !activeSessionId) return;
+    if (shouldStickToBottomRef.current) {
+      container.scrollTop = container.scrollHeight;
+      return;
+    }
     const savedScrollTop = scrollPositionsRef.current.get(activeSessionId);
     if (savedScrollTop !== undefined) {
       container.scrollTop = Math.min(savedScrollTop, Math.max(0, container.scrollHeight - container.clientHeight));
-      shouldStickToBottomRef.current = false;
-      return;
     }
-    if (shouldStickToBottomRef.current) container.scrollTop = container.scrollHeight;
   }, [activeSessionId, displayMessages, sending]);
 
   useEffect(() => {
@@ -1430,9 +1452,13 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
     openInspector("uploads");
   }
 
-  const stopping = sessionStreams.some(stream => stream.status === "streaming" && stream.stopping);
+  const stopping = observedCanvasDelivery?.stopping || sessionStreams.some(stream => stream.status === "streaming" && stream.stopping);
   async function stopGenerating() {
     try {
+      if (observedCanvasDelivery?.onStop && sessionStreams.some(stream => stream.id === watchedCommandId && stream.status === "streaming")) {
+        await observedCanvasDelivery.onStop();
+        return;
+      }
       await Promise.all(sessionStreams.filter(stream => stream.status === "streaming" && !stream.deliveryState).map(stream => cancelStream(stream.id)));
     } catch (error) { setError(error instanceof Error ? error.message : "无法确认停止请求。"); }
   }

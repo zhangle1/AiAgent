@@ -62,6 +62,13 @@ public sealed class WorkCanvasAppService : IDynamicApiController
         return CollaborationResult(() => _collaboration.GetLeadDraft(user, canvasId, runId));
     }
 
+    [HttpPost("{canvasId}/collaboration-runs/{runId}/area-notes")]
+    public async Task<IActionResult> AppendCollaborationAreaNote(string canvasId, string runId, [FromBody] CanvasAreaNoteRequest request, CancellationToken token)
+    {
+        var user = await User(token);
+        return CollaborationResult(() => _collaboration.AppendAreaNote(user, canvasId, runId, request));
+    }
+
     [HttpGet("{canvasId}/collaboration-runs/{runId}/nodes/{nodeId}/write-diff")]
     public async Task<IActionResult> CollaborationWriteDiff(string canvasId, string runId, string nodeId, [FromQuery] string path, CancellationToken token)
     {
@@ -129,6 +136,14 @@ public sealed class WorkCanvasAppService : IDynamicApiController
     {
         var user = await User(token);
         return CollaborationResult(() => _collaboration.ReadDeliverable(user, canvasId, runId, nodeId, attempt, id));
+    }
+
+    [HttpGet("{canvasId}/collaboration-runs/{runId}/nodes/{nodeId}/attempts/{attempt:int}/output")]
+    public async Task<IActionResult> CollaborationTaskOutput(string canvasId, string runId, string nodeId, int attempt,
+        [FromQuery] long after, CancellationToken token)
+    {
+        var user = await User(token);
+        return CollaborationResult(() => _collaboration.ObserveTask(user, canvasId, runId, nodeId, attempt, after));
     }
 
     [HttpGet("{canvasId}/collaboration-runs/{runId}/nodes/{nodeId}/change-set")]

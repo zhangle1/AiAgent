@@ -4,6 +4,7 @@ import { listCollaborationEvents } from "@/lib/work-canvas-api";
 import type { CollaborationEvent, CollaborationRun } from "@/lib/work-canvas-types";
 
 const labels: Record<string, string> = {
+  area_note_added: "协作区域追加资料",
   run_approved: "运行已批准",
   run_paused: "暂停派单",
   run_resumed: "继续派单",

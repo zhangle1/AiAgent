@@ -48,6 +48,10 @@ export function collaborationTaskLabel({ status, delivery_stage, stop_requested 
   return status === "completed" ? "已完成" : statusLabels[status];
 }
 
+export function collaborationTaskExecuting(task: CollaborationTask) {
+  return task.status === "running" && task.delivery_stage === "started" && !task.stop_requested;
+}
+
 export function collaborationAgentLabel(agent: NodeExecutionAgent) { return agentLabels[agent]; }
 
 export function canvasTaskDependencies(run: CollaborationRun, task: CollaborationTask) {
@@ -61,12 +65,16 @@ function TaskWaitingFor({ run, task }: { run: CollaborationRun; task: Collaborat
   </p> : null;
 }
 
+const defaultTeamArea = "团队资料";
+
 type Draft = {
   goal: string;
   scope: CollaborationScope;
   selected: string[];
   instructions: Record<string, string>;
   expectedDeliverables?: Record<string, string>;
+  areas?: Record<string, string>;
+  readAreas?: Record<string, string[]>;
   dependencies?: Record<string, string[]>;
   sourceRunId?: string;
   acceptance?: string;
@@ -91,11 +99,13 @@ export function collaborationRunLabel(run: CollaborationRun) {
   return leadReady(run) ? "方案已生成" : statusLabels[run.status];
 }
 
-function selectedDependencies(draft: Draft, canvas: WorkCanvasSnapshot, nodeId: string) {
-  const sources = draft.dependencies
-    ? draft.dependencies[nodeId] ?? []
-    : canvas.edges.filter(edge => edge.relation_type === "produces" && edge.target_node_id === nodeId).map(edge => edge.source_node_id);
+function selectedDependencies(draft: Draft, nodeId: string) {
+  const sources = draft.dependencies?.[nodeId] ?? [];
   return sources.filter(id => draft.selected.includes(id));
+}
+
+function taskArea(draft: Draft, nodeId: string) {
+  return draft.areas?.[nodeId]?.trim() || defaultTeamArea;
 }
 
 function mergeRuns(current: CollaborationRun[], incoming: CollaborationRun[]) {
@@ -109,7 +119,9 @@ function mergeRuns(current: CollaborationRun[], incoming: CollaborationRun[]) {
         (previous.subtask_proposals?.length ?? 0) !== (run.subtask_proposals?.length ?? 0) ||
         previous.tasks.some((task, index) => (task.previous_attempts?.length ?? 0) !== (run.tasks[index]?.previous_attempts?.length ?? 0)) ||
         previous.tasks.some((task, index) => (task.handoffs?.length ?? 0) !== (run.tasks[index]?.handoffs?.length ?? 0)) ||
-        previous.tasks.some((task, index) => task.expected_deliverable !== run.tasks[index]?.expected_deliverable ||
+        (previous.area_notes?.length ?? 0) !== (run.area_notes?.length ?? 0) ||
+        previous.planning_lead?.run_id !== run.planning_lead?.run_id ||
+        previous.tasks.some((task, index) => task.area !== run.tasks[index]?.area || task.expected_deliverable !== run.tasks[index]?.expected_deliverable ||
           (task.deliverables?.length ?? 0) !== (run.tasks[index]?.deliverables?.length ?? 0) ||
           Boolean(task.write_artifact) !== Boolean(run.tasks[index]?.write_artifact)) ||
         previous.materials_version !== run.materials_version ||
@@ -141,7 +153,7 @@ export function CanvasCollaboration({ canvas, projects, sessions, selectedId, on
   updatedRun?: CollaborationRun;
 }) {
   const [goal, setGoal] = useState("");
-  const [scope, setScope] = useState<ComposerScope>(() => canvas.nodes.length ? "team" : "lead");
+  const [scope, setScope] = useState<ComposerScope>("lead");
   const [announcement, setAnnouncement] = useState("");
   const [announcementRunId, setAnnouncementRunId] = useState("");
   const [goalEdit, setGoalEdit] = useState<GoalEdit | null>(null);
@@ -301,17 +313,22 @@ export function CanvasCollaboration({ canvas, projects, sessions, selectedId, on
 
   async function approve(plan: Draft) {
     if (inFlight.current) return;
+    const assignedAreas = new Set(plan.selected.map(nodeId => taskArea(plan, nodeId)));
     const approval: Omit<CollaborationApproval, "command_id"> = {
       goal: plan.goal, scope: plan.scope,
       tasks: plan.selected.map(nodeId => {
         const source = plan.projectTasks?.tasks.find(task => task.node_id === nodeId);
+        const area = plan.scope === "team" ? taskArea(plan, nodeId) : undefined;
+        const readAreas = area ? plan.readAreas?.[nodeId]?.filter(name => name !== area && assignedAreas.has(name)) : undefined;
         return { node_id: nodeId, instruction: plan.instructions[nodeId].trim(),
           expected_deliverable: plan.expectedDeliverables?.[nodeId]?.trim() || undefined,
-          depends_on: plan.scope === "team" ? selectedDependencies(plan, canvas, nodeId) : undefined,
+          area, read_areas: readAreas?.length ? readAreas : undefined,
+          depends_on: plan.scope === "team" ? selectedDependencies(plan, nodeId) : undefined,
           write_repository_id: plan.writeRepositories?.[nodeId], agent: plan.agents?.[nodeId],
           project_task_id: source?.project_task_id, task_snapshot_sha256: source?.task_snapshot_sha256 };
       }),
       source_run_id: plan.sourceRunId,
+      area_files: plan.scope === "team" ? true : undefined,
       max_parallel_tasks: plan.scope === "team" ? plan.maxParallelTasks : undefined,
       new_lead_project_id: plan.newLeadProjectId ?? undefined,
       announcement_lead_node_id: plan.announcementLeadNodeId,
@@ -464,6 +481,8 @@ export function CanvasCollaboration({ canvas, projects, sessions, selectedId, on
         selected: tasks.map(task => task.node_id), omittedNodes: plan.tasks.length - tasks.length,
         instructions: Object.fromEntries(tasks.map(task => [task.node_id, task.instruction])),
         expectedDeliverables: Object.fromEntries(tasks.map(task => [task.node_id, task.expected_deliverable ?? ""])),
+        areas: Object.fromEntries(tasks.map(task => [task.node_id, task.area ?? ""])),
+        readAreas: Object.fromEntries(tasks.map(task => [task.node_id, task.read_areas ?? []])),
         dependencies: Object.fromEntries(tasks.map(task => [task.node_id, (task.depends_on ?? []).filter(id => usable.has(id))])),
       });
       setView("plan");
@@ -471,7 +490,7 @@ export function CanvasCollaboration({ canvas, projects, sessions, selectedId, on
   }
 
   function editDependency(plan: Draft, nodeId: string, sourceId: string, checked: boolean) {
-    const dependencies = Object.fromEntries(plan.selected.map(id => [id, selectedDependencies(plan, canvas, id)]));
+    const dependencies = Object.fromEntries(plan.selected.map(id => [id, selectedDependencies(plan, id)]));
     dependencies[nodeId] = checked ? [...dependencies[nodeId], sourceId] : dependencies[nodeId].filter(id => id !== sourceId);
     setDraft({ ...plan, dependencies });
   }
@@ -491,6 +510,7 @@ export function CanvasCollaboration({ canvas, projects, sessions, selectedId, on
     } }))
     : canvas.nodes;
   const activeNodes = planningNodes.filter(node => picked.has(node.id));
+  const draftAreas = draft?.scope === "team" ? Array.from(new Set(draft.selected.map(id => taskArea(draft, id)))) : [];
   const projectCount = new Set(activeNodes.map(node => node.session.project_id ?? null)).size;
   const mayApprove = draft?.goal.trim() && (!creatingLead || Boolean(draft.newLeadProjectId)) && picked.size > 0 && projectCount === 1 && activeNodes.length === picked.size &&
     activeNodes.every(node => !nodeIssue(node) && draft.instructions[node.id]?.trim());
@@ -651,7 +671,7 @@ export function CanvasCollaboration({ canvas, projects, sessions, selectedId, on
                   const issue = nodeIssue(node);
                   const agent = agentForNode(node);
                   const repositories = draft.scope !== "lead" && agent === "codex" ? projects.find(project => project.id === node.session.project_id)?.repositories : undefined;
-                  const dependencies = selectedDependencies(draft, canvas, node.id);
+                  const dependencies = selectedDependencies(draft, node.id);
                   return <div key={node.id} className="rounded-lg border border-slate-200 p-3">
                     <label className="flex cursor-pointer items-start gap-2 text-sm font-medium">
                       <input type={draft.scope === "team" ? "checkbox" : "radio"} name="canvas-collaboration-node" checked={picked.has(node.id)} disabled={busy || (!picked.has(node.id) && (!!issue || picked.size === 10))} onChange={() => setDraft({
@@ -672,6 +692,25 @@ export function CanvasCollaboration({ canvas, projects, sessions, selectedId, on
                       {draft.scope !== "lead" && <CanvasExpectedDeliverableField taskTitle={node.session.title} disabled={busy}
                         value={draft.expectedDeliverables?.[node.id] ?? ""}
                         onChange={value => setDraft({ ...draft, expectedDeliverables: { ...draft.expectedDeliverables, [node.id]: value } })} />}
+                      {draft.scope === "team" && <label className="mt-2 block text-xs font-medium text-slate-700">写入区域
+                        <input aria-label={`${node.session.title}的协作区域`} placeholder={defaultTeamArea} maxLength={40} disabled={busy}
+                          value={draft.areas?.[node.id] ?? ""} onChange={event => setDraft({ ...draft, areas: { ...draft.areas, [node.id]: event.target.value } })}
+                          className="mt-1 block w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm font-normal" />
+                      </label>}
+                      {draft.scope === "team" && agent === "codex" && draftAreas.some(area => area !== taskArea(draft, node.id)) && (
+                        <fieldset className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-700">
+                          <legend className="font-medium">可额外读取的区域</legend>
+                          {draftAreas.filter(area => area !== taskArea(draft, node.id)).map(area => {
+                            const approved = draft.readAreas?.[node.id] ?? [];
+                            return <label key={area} className="inline-flex items-center gap-1">
+                              <input type="checkbox" disabled={busy} checked={approved.includes(area)} onChange={event =>
+                                setDraft({ ...draft, readAreas: { ...draft.readAreas, [node.id]: event.target.checked
+                                  ? [...approved, area] : approved.filter(name => name !== area) } })} />
+                              {area}
+                            </label>;
+                          })}
+                        </fieldset>
+                      )}
                       {proposedTasks && <select aria-label={node.session.title + "的 Agent"} value={agent} disabled={busy}
                         onChange={event => setDraft({ ...draft, agents: { ...draft.agents, [node.id]: event.target.value as NodeExecutionAgent },
                           writeRepositories: { ...draft.writeRepositories, [node.id]: undefined },
@@ -686,8 +725,6 @@ export function CanvasCollaboration({ canvas, projects, sessions, selectedId, on
                         <option value="">只读</option>
                         {repositories.map(repository => <option key={repository.id} value={repository.id}>隔离修改 · {repository.display_name || repository.name}</option>)}
                       </select>}
-                      {!draft.writeRepositories?.[node.id] && dependencies.some(id => draft.writeRepositories?.[id]) &&
-                        <p className="mt-2 text-xs text-slate-600">所选 Agent 会收到上游隔离修改的差异节选。</p>}
                       {draft.scope === "team" && picked.size > 1 && <details className="mt-2 text-xs text-slate-600">
                         <summary className="cursor-pointer">编辑依赖</summary>
                         {planningNodes.filter(source => source.id !== node.id && picked.has(source.id)).map(source => <label key={source.id} className="mt-1 flex items-center gap-2">
@@ -731,7 +768,7 @@ export function CanvasCollaboration({ canvas, projects, sessions, selectedId, on
                   <option value="">不授权</option>
                   {activeNodes.map(node => <option key={node.id} value={node.id}>{node.session.title}</option>)}
                 </select>
-                <span className="mt-1 block text-xs font-normal text-slate-600">Lead 可给尚未领取的任务增加本次运行的前置任务。只读下游会收到前置任务的回复及隔离差异节选。</span>
+                <span className="mt-1 block text-xs font-normal text-slate-600">Lead 可调整尚未领取任务的开始顺序。成果通过获批区域的 Markdown 文件读取。</span>
               </label>}
               <section aria-label="批准的运行资料" className="space-y-2 border-t border-slate-100 pt-2">
                 <button type="button" disabled={busy} onClick={() => openMaterials(true)} className="secondary-button"><Paperclip size={14} />引用资料</button>

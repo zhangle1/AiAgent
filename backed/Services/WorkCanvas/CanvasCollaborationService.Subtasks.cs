@@ -110,6 +110,7 @@ public sealed partial class CanvasCollaborationService
             {
                 WriteRepositoryId = request.WriteRepositoryId,
                 ExpectedDeliverable = NormalizeExpectedDeliverable(request.ExpectedDeliverable ?? proposal.ExpectedDeliverable),
+                Area = source.Area,
             };
             plan.Steps.Add(step);
             proposal.ApprovedNodeId = step.NodeId;

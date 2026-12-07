@@ -8,14 +8,16 @@ namespace AiAgent.Backend.Services.WorkCanvas;
 
 public sealed partial class CanvasCollaborationService
 {
-    internal static CanvasTaskHandoff[] CaptureHandoffs(Plan plan, Step recipient) =>
-        plan.Steps.Where(source => recipient.Dependencies.Contains(source.NodeId))
+    internal static CanvasTaskHandoff[] CaptureHandoffs(Plan plan, Step recipient) => plan.AreaFiles ? [] :
+        plan.Steps.Where(source => recipient.Dependencies.Contains(source.NodeId) || (recipient.Area != null &&
+                recipient.Area == source.Area && recipient.NodeId != source.NodeId && source.Status == "completed" && source.Deliverables is { Length: > 0 }))
             .Select(source => new CanvasTaskHandoff(source.NodeId, source.SessionId, source.Title, source.Attempt,
                 source.CommandId, source.MessageId, source.WriteArtifact?.SnapshotSha256,
-                recipient.WriteRepositoryId == null && source.WriteArtifact != null)
+                recipient.Dependencies.Contains(source.NodeId) && recipient.WriteRepositoryId == null && source.WriteArtifact != null)
             {
                 Deliverables = source.Deliverables,
                 ExpectedDeliverable = source.ExpectedDeliverable,
+                SharedArea = recipient.Area == source.Area ? source.Area : null,
             }).ToArray();
 
     public CanvasHandoffReply ReadHandoffReply(AuthenticatedUser user, string canvasId, string runId, string nodeId,

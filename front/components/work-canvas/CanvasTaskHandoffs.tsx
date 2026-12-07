@@ -28,6 +28,7 @@ function HandoffList({ sources, target, onOpenSession }: { sources: CanvasTaskHa
       <div className="flex flex-wrap items-center gap-x-2">
         <span className="break-words font-medium">{source.title}</span>
         <span className="text-slate-600">第 {source.attempt} 次尝试</span>
+        {source.shared_area && <span className="text-slate-600">{source.shared_area}区共享</span>}
         <button type="button" onClick={() => onOpenSession(source.node_id, source.session_id)} className="ml-auto text-blue-700 underline">打开原会话</button>
       </div>
       {source.expected_deliverable && <p className="whitespace-pre-wrap break-words text-slate-600">

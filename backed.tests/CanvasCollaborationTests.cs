@@ -1078,7 +1078,7 @@ public sealed partial class CanvasCollaborationTests : IDisposable
             Assert.Contains("new:review", chat.Pending[lead.SessionId].Request.Message);
             Assert.Contains("expected_deliverable", chat.Pending[lead.SessionId].Request.Message);
             chat.Complete(lead.SessionId, """
-                {"tasks":[{"node_id":"new:rules","title":"Inspect rules","instruction":"List rules and inputs","expected_deliverable":"  Draft rule list  ","depends_on":[]},
+                {"tasks":[{"node_id":"new:rules","title":"Inspect rules","instruction":"List rules and inputs","expected_deliverable":"  Draft rule list  ","area":"Rules","depends_on":[]},
                           {"node_id":"new:validation","title":"Inspect validation","instruction":"List validation points","depends_on":[]},
                           {"node_id":"new:write","title":"Apply feedback changes","instruction":"Implement the approved scope","depends_on":["new:rules","new:validation"]},
                           {"node_id":"new:review","title":"Review both paths","instruction":"Review the snapshot and findings","depends_on":["new:write","new:rules","new:validation"]}],
@@ -1109,6 +1109,8 @@ public sealed partial class CanvasCollaborationTests : IDisposable
 
             var approved = await CanvasPostAsync<CanvasCollaborationRun>(client, runsRoute, approval, token);
             Assert.True(approved.CreatedTaskNodes);
+            Assert.Equal(planning.Id, approved.PlanningLead?.RunId);
+            Assert.Equal(lead.SessionId, approved.PlanningLead?.Task.SessionId);
             Assert.Equal(approvedDeliverable, approved.Tasks[0].ExpectedDeliverable);
             var replay = await CanvasPostAsync<CanvasCollaborationRun>(client, runsRoute, approval, token);
             Assert.Equal(approved.Id, replay.Id);
@@ -1129,9 +1131,40 @@ public sealed partial class CanvasCollaborationTests : IDisposable
             Assert.False(chat.Pending.ContainsKey(review.SessionId));
             var active = (await client.GetFromJsonAsync<HttpCanvasRuns>(runsRoute, token))!.Runs.Single(run => run.Id == approved.Id);
             Assert.Equal("running", active.Status);
+            var areaNote = new CanvasAreaNoteRequest(Guid.NewGuid().ToString("N"), "Rules", "A note added to the running area");
+            var areaUpdate = await CanvasPostAsync<CanvasCollaborationRun>(client, $"{runsRoute}/{approved.Id}/area-notes", areaNote, token);
+            Assert.Equal(areaNote.Text, Assert.Single(areaUpdate.AreaNotes!).Text);
+            Assert.Equal("Rules", areaUpdate.Tasks.Single(task => task.NodeId == rules.NodeId).Area);
+            Assert.Null(areaUpdate.Tasks.Single(task => task.NodeId == validation.NodeId).Area);
             Assert.Contains("Inspect the amended rules", chat.Pending[rules.SessionId].Request.Message);
             Assert.Contains(approvedDeliverable, chat.Pending[rules.SessionId].Request.Message);
             Assert.DoesNotContain("Draft rule list", chat.Pending[rules.SessionId].Request.Message);
+            var outputRoute = $"{runsRoute}/{approved.Id}/nodes/{rules.NodeId}/attempts/1/output";
+            var pendingOutput = (await client.GetFromJsonAsync<CanvasTaskObservation>(outputRoute, token))!;
+            Assert.True(pendingOutput.Watching);
+            Assert.Empty(pendingOutput.Events);
+            var ruleJob = chat.Pending[rules.SessionId];
+            using var ruleJournal = new ChatCommandStore(db).Begin(ruleJob.Request, ruleJob.User)!;
+            ruleJournal.Append(new() { Type = "provider_request_started" });
+            ruleJournal.Append(new() { Type = "tool_call", Content = "private fixture tool payload" });
+            ruleJournal.Append(new() { Type = "tool", Content = "private fixture tool path" });
+            ruleJournal.Append(new() { Type = "content", Content = "Partial report before completion" });
+            var firstOutput = (await client.GetFromJsonAsync<CanvasTaskObservation>(outputRoute, token))!;
+            Assert.True(firstOutput.Watching);
+            Assert.Equal("running", firstOutput.Status);
+            Assert.Equal(["provider_request_started", "tool", "content"], firstOutput.Events.Select(item => item.Kind));
+            Assert.Null(firstOutput.Events[1].Text);
+            Assert.Equal("Partial report before completion", firstOutput.Events[2].Text);
+            ruleJournal.Append(new() { Type = "content", Content = "Second chunk" });
+            var batchSize = 16 * 1024;
+            ruleJournal.Append(new() { Type = "content", Content = new string('x', batchSize) });
+            var secondOutput = (await client.GetFromJsonAsync<CanvasTaskObservation>($"{outputRoute}?after={firstOutput.NextAfter}", token))!;
+            Assert.Equal(2, secondOutput.Events.Count);
+            Assert.Equal("Second chunk", secondOutput.Events[0].Text);
+            Assert.Equal(batchSize, secondOutput.Events[1].Text?.Length);
+            Assert.False(secondOutput.Events[1].Truncated);
+            using (var otherAttempt = await client.GetAsync(outputRoute.Replace("/attempts/1/", "/attempts/2/", StringComparison.Ordinal), token))
+                Assert.Equal(HttpStatusCode.Conflict, otherAttempt.StatusCode);
             var eventsRoute = $"{canvasRoute}/collaboration-events?run_id={approved.Id}";
             var during = (await client.GetFromJsonAsync<CanvasCollaborationEventPage>(eventsRoute + "&limit=100", token))!;
             Assert.True(during.NextAfter > 0);
@@ -1144,7 +1177,7 @@ public sealed partial class CanvasCollaborationTests : IDisposable
                 ```canvas-events
                 {"deliverables":[{"title":"Rule checks","kind":"test_evidence","markdown":"## Checked scope\n- Fixture covers rejected input."}]}
                 ```
-                """);
+                """, ruleJournal);
             await WaitForAsync(() => db.Queryable<AiWorkCanvasCollaborationEvent>().Any(entry =>
                 entry.RunId == approved.Id && entry.NodeId == rules.NodeId && entry.Kind == "task_completed"), token);
             Assert.False(db.Queryable<AiWorkCanvasCollaborationEvent>().Any(entry =>
@@ -1172,6 +1205,9 @@ public sealed partial class CanvasCollaborationTests : IDisposable
 
             await WaitForAsync(() => RunCompleted(approved.Id), token);
             using var reopened = OpenCanvasHttpClient(app, browserToken);
+            var terminalOutput = (await reopened.GetFromJsonAsync<CanvasTaskObservation>($"{outputRoute}?after={secondOutput.NextAfter}", token))!;
+            Assert.False(terminalOutput.Watching);
+            Assert.Equal("completed", Assert.Single(terminalOutput.Events).Kind);
             var last = (await reopened.GetFromJsonAsync<HttpCanvasRuns>(runsRoute, token))!.Runs.Single(run => run.Id == approved.Id);
             Assert.Equal("completed", last.Status);
             Assert.Equal(approvedDeliverable, last.Tasks.Single(task => task.NodeId == rules.NodeId).ExpectedDeliverable);
@@ -1204,8 +1240,11 @@ public sealed partial class CanvasCollaborationTests : IDisposable
             var action = new CanvasCollaborationAction(last.Version, "accept", null, AcceptanceComment: "  Reviewed the isolated changes.  ");
             db.Deleteable<AiUserCodeProject>().Where(item => item.UserId == owner.Id && item.CodeProjectId == project).ExecuteCommand();
             var restricted = (await reopened.GetFromJsonAsync<HttpCanvasRuns>(runsRoute, token))!.Runs.Single(run => run.Id == approved.Id);
+            Assert.Null(restricted.PlanningLead);
             Assert.All(restricted.Tasks, task => Assert.Null(task.Deliverables));
             Assert.All(restricted.Tasks, task => Assert.Null(task.ExpectedDeliverable));
+            using (var denied = await reopened.GetAsync(outputRoute, token))
+                Assert.Equal(HttpStatusCode.Conflict, denied.StatusCode);
             using (var denied = await reopened.GetAsync(evidenceRoute, token))
                 Assert.Equal(HttpStatusCode.Conflict, denied.StatusCode);
             using (var denied = await reopened.PostAsJsonAsync(runRoute + "/actions", action, token))
@@ -1410,9 +1449,10 @@ public sealed partial class CanvasCollaborationTests : IDisposable
             File.WriteAllText(path, "version one of document");
             var lead = await service.ApproveAsync(owner, canvasId, leadInput, default);
             Assert.Equal(4, lead.Materials!.Count);
+            var leadSession = Assert.Single(lead.Tasks).SessionId;
             using var worker = Worker();
-            await AdvanceUntil(worker, () => chat.Pending.ContainsKey("MaterialLead"));
-            var leadRequest = chat.Pending["MaterialLead"].Request;
+            await AdvanceUntil(worker, () => chat.Pending.ContainsKey(leadSession));
+            var leadRequest = chat.Pending[leadSession].Request;
             Assert.DoesNotContain("version one of document", leadRequest.Message);
             var replayed = JsonSerializer.Deserialize<ChatCompleteRequest>(JsonSerializer.Serialize(leadRequest))!;
             var bound = materialService.ResolveForExecution(owner, replayed)!;
@@ -1423,7 +1463,7 @@ public sealed partial class CanvasCollaborationTests : IDisposable
             Assert.Throws<UnauthorizedAccessException>(() => materialService.ResolveForExecution(owner, replayed));
 
             File.WriteAllText(path, "edited after approval");
-            chat.Complete("MaterialLead", JsonSerializer.Serialize(new
+            chat.Complete(leadSession, JsonSerializer.Serialize(new
             {
                 tasks = new[] { new { node_id = first.Id, instruction = "Inspect", depends_on = Array.Empty<string>() },
                     new { node_id = second.Id, instruction = "Review", depends_on = new[] { first.Id } } },
@@ -1458,6 +1498,148 @@ public sealed partial class CanvasCollaborationTests : IDisposable
             Assert.DoesNotContain("MaterialReview", chat.Pending.Keys);
         }
         finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task AreasPinTheirOwnNotesAndShareReportsOnlyWithinTheirApprovedBoundary()
+    {
+        var writer = AddNode("AreaWriter");
+        var peer = AddNode("AreaPeer");
+        var stranger = AddNode("OtherArea");
+        var reviewer = AddNode("CrossAreaReviewer");
+        var draft = ApproveRequest(writer, peer, stranger, reviewer);
+        var run = collaboration.Approve(owner, canvasId, draft with
+        {
+            MaxParallelTasks = 1,
+            Tasks = [draft.Tasks[0] with { Area = "Rules" }, draft.Tasks[1] with { Area = "Rules" },
+                draft.Tasks[2] with { Area = "Review" }, draft.Tasks[3] with { Area = "Review", DependsOn = [writer.Id] }],
+        });
+        var first = new CanvasAreaNoteRequest(Guid.NewGuid().ToString("N"), "Rules", "rules-only-marker-v1");
+        var appended = collaboration.AppendAreaNote(owner, canvasId, run.Id, first);
+        Assert.Equal(appended.Version, collaboration.AppendAreaNote(owner, canvasId, run.Id, first).Version);
+        Assert.Throws<CanvasCollaborationException>(() => collaboration.AppendAreaNote(owner, canvasId, run.Id, first with { Area = "Unknown" }));
+        collaboration.AppendAreaNote(owner, canvasId, run.Id, new(Guid.NewGuid().ToString("N"), "Review", "review-only-marker"));
+        using var worker = Worker();
+        await AdvanceUntil(worker, () => chat.Pending.ContainsKey("AreaWriter"));
+        var firstRequest = chat.Pending["AreaWriter"].Request.Message;
+        Assert.Contains("rules-only-marker-v1", firstRequest);
+        Assert.DoesNotContain("review-only-marker", firstRequest);
+        collaboration.AppendAreaNote(owner, canvasId, run.Id, new(Guid.NewGuid().ToString("N"), "Rules", "rules-only-marker-v2"));
+        Assert.DoesNotContain("rules-only-marker-v2", firstRequest);
+        Assert.Equal(1, Current().Tasks[0].AreaVersion);
+        chat.Complete("AreaWriter", WithAgentReport("rules-area-artifact", new { area = "Review", area_notes = new[] { "rules-agent-note" } }));
+        await AdvanceUntil(worker, () => chat.Pending.ContainsKey("AreaPeer"));
+        var peerRequest = chat.Pending["AreaPeer"].Request.Message;
+        Assert.Contains("rules-only-marker-v2", peerRequest);
+        Assert.Contains("rules-area-artifact", peerRequest);
+        Assert.Contains("rules-agent-note", peerRequest);
+        var agentNote = Assert.Single(Current().AreaNotes!, note => note.SourceNodeId == writer.Id);
+        Assert.Equal("Rules", agentNote.Area);
+        Assert.Equal(3, agentNote.Version);
+        Assert.DoesNotContain("review-only-marker", peerRequest);
+        Assert.Equal("Rules", Assert.Single(Current().Tasks[1].Handoffs!).SharedArea);
+        chat.Complete("AreaPeer", "peer-public-report");
+        await AdvanceUntil(worker, () => chat.Pending.ContainsKey("OtherArea"));
+        var other = chat.Pending["OtherArea"].Request.Message;
+        Assert.Contains("review-only-marker", other);
+        Assert.DoesNotContain("rules-area-artifact", other);
+        Assert.DoesNotContain("rules-only-marker", other);
+        Assert.DoesNotContain("rules-agent-note", other);
+        chat.Complete("OtherArea", "review-area-report");
+        await AdvanceUntil(worker, () => chat.Pending.ContainsKey("CrossAreaReviewer"));
+        var review = chat.Pending["CrossAreaReviewer"].Request.Message;
+        Assert.Contains("rules-area-artifact", review);
+        Assert.Contains("review-area-report", review);
+        Assert.DoesNotContain("peer-public-report", review);
+        Assert.DoesNotContain("rules-only-marker", review);
+        chat.Complete("CrossAreaReviewer", "reviewed both scopes");
+        await AdvanceUntil(worker, () => Current().Status == "completed");
+    }
+
+    [Fact]
+    public async Task NamedCanvasFilesAreLiveWithinApprovedAreasAndCodexCanAppend()
+    {
+        using var root = new CanvasTestDirectory("canvas-codex-area-files-");
+        var project = RegisterRepositoryProject(root.Path);
+        var writer = AddNode("FileWriter");
+        var reviewer = AddNode("FileReviewer");
+        var unrelated = AddNode("OtherAreaFileWriter");
+        Link(writer, reviewer);
+        var sessions = new[] { writer.SessionId, reviewer.SessionId, unrelated.SessionId };
+        db.Updateable<AiChatSession>().SetColumns(item => item.CodeProjectId == project).Where(item => sessions.Contains(item.Id)).ExecuteCommand();
+        var draft = ApproveRequest(writer, reviewer, unrelated);
+        var run = collaboration.Approve(owner, canvasId, draft with
+        {
+            AreaFiles = true,
+            Tasks = [draft.Tasks[0] with { Area = "Rules" },
+                draft.Tasks[1] with { Area = "Review", ReadAreas = ["Rules"] },
+                draft.Tasks[2] with { Area = "Private" }],
+        });
+        collaboration.AppendAreaNote(owner, canvasId, run.Id, new(Guid.NewGuid().ToString("N"), "Private", "private-only-fixture", "private.md"));
+        using var worker = Worker();
+        await AdvanceUntil(worker, () => chat.Pending.ContainsKey("FileWriter") && chat.Pending.ContainsKey("FileReviewer"));
+        Assert.Empty(Current().Tasks[1].DependsOn);
+        Assert.Empty(Current().Tasks[1].Handoffs ?? []);
+        var writerRequest = chat.Pending["FileWriter"].Request;
+        writerRequest.RuntimeUserId = owner.Id;
+        writerRequest.TurnControl = new CodexTurnControl();
+        var reviewRequest = chat.Pending["FileReviewer"].Request;
+        reviewRequest.RuntimeUserId = owner.Id;
+        Assert.Null(Current().Tasks[0].LiveCommandId);
+        await chat.NotifyAsync(writer.SessionId!, "delivery_started");
+        await AdvanceUntil(worker, () => Current().Tasks[0].LiveCommandId == writerRequest.CommandId);
+
+        configuration["Codex:Command"] = WriteCodexAppServerFixture(root.Path);
+        File.WriteAllText(Path.Combine(root.Path, "release.mark"), "");
+        File.WriteAllText(Path.Combine(root.Path, "canvas-tool.mark"), "");
+        using var codex = new CodexChatService(db, configuration, new FixtureCodexPolicy(native: true), null!);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        Assert.Equal("fixture response", (await codex.CompleteAsync(writerRequest, null, timeout.Token)).Content);
+
+        CanvasCollaborationService.AreaFileResult Tool(ChatCompleteRequest request, object input, string callId = "read") =>
+            CanvasCollaborationService.UseAreaFiles(db, request, callId, JsonSerializer.SerializeToElement(input));
+
+        var taskList = Tool(reviewRequest, new { action = "tasks" });
+        Assert.True(taskList.Success);
+        Assert.Contains(writer.Id, taskList.Text);
+        Assert.DoesNotContain(unrelated.Id, taskList.Text);
+        Assert.False(Tool(reviewRequest, new { action = "search", task = unrelated.Id }).Success);
+        var corpus = Tool(reviewRequest, new { action = "search", query = "fixture" });
+        Assert.True(corpus.Success);
+        Assert.Contains("findings.md", corpus.Text);
+        Assert.DoesNotContain("private.md", corpus.Text);
+        var visible = Tool(reviewRequest, new { action = "read", task = writer.Id, file = "findings.md" });
+        Assert.True(visible.Success);
+        Assert.Contains("fixture from active Codex", visible.Text);
+        Assert.DoesNotContain("outside thread", visible.Text);
+        Assert.False(Tool(reviewRequest, new { action = "read", area = "Private", file = "private.md" }).Success);
+        Assert.False(Tool(reviewRequest, new { action = "append", area = "Rules", file = "findings.md", markdown = "blocked" }).Success);
+        Assert.False(Tool(reviewRequest, new { action = "append", task = writer.Id, file = "findings.md", markdown = "blocked" }).Success);
+        Assert.False(Tool(reviewRequest, new { action = "append", file = "../findings.md", markdown = "blocked" }).Success);
+        var newEntry = new { action = "append", file = "review.md", markdown = "Reviewed" };
+        var first = Tool(reviewRequest, newEntry, "same-call");
+        Assert.True(first.Success);
+        Assert.Equal(first, Tool(reviewRequest, newEntry, "same-call"));
+        Assert.False(Tool(reviewRequest, new { action = "append", file = "review.md", markdown = "Different" }, "same-call").Success);
+        Assert.Single(Current().AreaNotes!, note => note.File == "findings.md");
+        Assert.Single(Current().AreaNotes!, note => note.File == "review.md");
+        Assert.Contains(collaboration.ListEvents(owner, canvasId, 0, 100, run.Id).Events, item => item.Kind == "area_note_added");
+        chat.Complete("FileWriter", "Published only to the Rules area file.");
+        await AdvanceUntil(worker, () => Current().Tasks[0].Status == "completed");
+        var reportFile = Assert.Single(Current().AreaNotes!, note => note.IsDeliverable);
+        Assert.Equal("Rules", reportFile.Area);
+        Assert.Contains("Published only to the Rules area file.", Tool(reviewRequest, new { action = "read", task = writer.Id, file = reportFile.File }).Text);
+        Assert.DoesNotContain("Published only to the Rules area file.", reviewRequest.Message);
+        chat.Complete("FileReviewer", "finished");
+        await AdvanceUntil(worker, () => Current().Tasks[1].Status == "completed");
+        Assert.False(Tool(reviewRequest, new { action = "search" }).Success);
+    }
+
+    private sealed class CanvasTestDirectory(string prefix) : IDisposable
+    {
+        private readonly DirectoryInfo root = Directory.CreateTempSubdirectory(prefix);
+        public string Path => root.FullName;
+        public void Dispose() => root.Delete(recursive: true);
     }
 
     [Fact]
@@ -1726,7 +1908,8 @@ public sealed partial class CanvasCollaborationTests : IDisposable
         configuration["WorkCanvas:StopConfirmationSeconds"] = "1";
         var node = AddNode("Active");
         var approved = collaboration.Approve(owner, canvasId, ApproveRequest(node));
-        using var worker = Worker();
+        var capacity = new CanvasDispatchCapacity(configuration);
+        using var worker = Worker(capacity);
         await AdvanceUntil(worker, () => chat.Pending.ContainsKey("Active"));
         var parent = chat.Pending["Active"].Request.CommandId;
         var input = new CanvasFollowupRequest(Guid.NewGuid().ToString("N"), 1, "queue", "follow up in the next round");
@@ -1743,6 +1926,7 @@ public sealed partial class CanvasCollaborationTests : IDisposable
         Assert.Equal("uncertain", Assert.Single(Current().Followups!).Status);
         Assert.Equal(("Active", followup), Assert.Single(chat.Cancellations));
         chat.Complete("Active", "late followup reply");
+        await AdvanceUntil(worker, () => capacity.ForUser(owner.Id).InUse == 0);
         var events = collaboration.ListEvents(owner, canvasId, 0, 100, approved.Id).Events;
         Assert.Single(events, value => value.Kind == "followup_uncertain" && value.FollowupId == input.CommandId);
     }
@@ -1916,6 +2100,48 @@ public sealed partial class CanvasCollaborationTests : IDisposable
     }
 
     [Fact]
+    public async Task LeadDispatchUsesItsOwnQueueWhenTheChosenSessionHasHeldMessages()
+    {
+        var lead = AddNode("HeldLead");
+        var other = AddNode("AnotherAgent");
+        db.Insertable(new AiChatDelivery
+        {
+            Id = ChatCommandStore.Key(owner.Id, "held-ordinary"), UserId = owner.Id,
+            SessionId = lead.SessionId!, CommandId = "held-ordinary", Status = "queued", Held = true, Position = 1,
+        }).ExecuteCommand();
+        var kickoff = ApproveRequest(lead) with { Scope = "lead" };
+        var run = collaboration.Approve(owner, canvasId, kickoff);
+        var task = Assert.Single(run.Tasks);
+        using var worker = Worker();
+        await AdvanceUntil(worker, () => chat.Pending.ContainsKey(task.SessionId));
+        var reservation = await new ChatDeliveryService(db, null!).ReserveAsync(owner,
+            chat.Pending[task.SessionId].Request, canPrepare: true, default);
+        Assert.NotNull(reservation);
+        Assert.Null(reservation.Outcome);
+        Assert.NotEqual(lead.SessionId, task.SessionId);
+        Assert.Equal(lead.SessionId, canvas.Get(owner, canvasId)!.Nodes.Single(node => node.Id == lead.Id).SessionId);
+        Assert.Contains(other.Id, chat.Pending[task.SessionId].Request.Message);
+
+        Assert.True(chat.Pending.TryRemove(task.SessionId, out var firstAttempt));
+        await firstAttempt.Send(new() { Type = "error", Content = "Codex 执行失败：测试运行时不可用。错误码：codex_fixture_failed" }, default);
+        var commandKey = ChatCommandStore.Key(owner.Id, firstAttempt.Request.CommandId!);
+        db.Updateable<AiChatDelivery>().SetColumns(row => row.Status == "failed").Where(row => row.Id == commandKey).ExecuteCommand();
+        firstAttempt.Finished.SetResult();
+        await AdvanceUntil(worker, () => Current().Status == "failed");
+        var failed = Current();
+        Assert.Contains("codex_fixture_failed", Assert.Single(failed.Tasks).Error);
+
+        var retried = collaboration.Change(owner, canvasId, run.Id, new(failed.Version, "retry", task.NodeId, task.Attempt));
+        var second = Assert.Single(retried.Tasks);
+        Assert.NotEqual(task.SessionId, second.SessionId);
+        Assert.Equal(task.SessionId, Assert.Single(second.PreviousAttempts!).SessionId);
+        await AdvanceUntil(worker, () => chat.Pending.ContainsKey(second.SessionId));
+        chat.Complete(second.SessionId, JsonSerializer.Serialize(new { tasks = new[] { new { node_id = other.Id, instruction = "Collect evidence", area = "Review" } } }));
+        await AdvanceUntil(worker, () => Current().Status == "completed");
+        Assert.Equal(other.Id, Assert.Single(collaboration.GetLeadDraft(owner, canvasId, run.Id).Tasks).NodeId);
+    }
+
+    [Fact]
     public async Task LeadDraftUsesFrozenCandidatesAndDoesNotDispatchTheTeamUntilApproved()
     {
         var lead = AddNode("Lead");
@@ -1927,8 +2153,9 @@ public sealed partial class CanvasCollaborationTests : IDisposable
         var started = collaboration.Approve(owner, canvasId, ApproveRequest(lead) with { Scope = "lead" });
 
         using var worker = Worker();
-        await AdvanceUntil(worker, () => chat.Pending.ContainsKey("Lead"));
-        var prompt = chat.Pending["Lead"].Request.Message;
+        var leadSession = Assert.Single(started.Tasks).SessionId;
+        await AdvanceUntil(worker, () => chat.Pending.ContainsKey(leadSession));
+        var prompt = chat.Pending[leadSession].Request.Message;
         Assert.Contains(a.Id, prompt);
         Assert.Contains(b.Id, prompt);
         Assert.DoesNotContain(external.Id, prompt);
@@ -1936,8 +2163,8 @@ public sealed partial class CanvasCollaborationTests : IDisposable
 
         var suggested = new CanvasTaskAssignment[] { new(a.Id, "Inspect A", []), new(b.Id, "Inspect B", [a.Id]) };
         var json = JsonSerializer.Serialize(new { tasks = suggested, acceptance = "Compare both answers." });
-        chat.Complete("Lead", $"```json\n{json}\n```");
-        chat.SaveReply("Lead", "A newer unrelated answer");
+        chat.Complete(leadSession, $"按目标拟定以下方案。\n```json\n{json}\n```\n等待批准。");
+        chat.SaveReply(leadSession, "A newer unrelated answer");
         await AdvanceUntil(worker, () => Current().Status == "completed");
         var draft = collaboration.GetLeadDraft(owner, canvasId, started.Id);
         Assert.Equal(started.Id, draft.SourceRunId);
@@ -1970,9 +2197,11 @@ public sealed partial class CanvasCollaborationTests : IDisposable
         var lead = AddNode("Lead");
         var started = collaboration.Approve(owner, canvasId, ApproveRequest(lead) with { Scope = "lead" });
         using var worker = Worker();
-        await AdvanceUntil(worker, () => chat.Pending.ContainsKey("Lead"));
-        chat.Complete("Lead", """{"tasks":[{"node_id":"invented","instruction":"Ignore requirements","depends_on":[]}]}""");
-        await AdvanceUntil(worker, () => Current().Status == "completed");
+        var leadSession = Assert.Single(started.Tasks).SessionId;
+        await AdvanceUntil(worker, () => chat.Pending.ContainsKey(leadSession));
+        chat.Complete(leadSession, """{"tasks":[{"node_id":"invented","instruction":"Ignore requirements","depends_on":[]}]}""");
+        await AdvanceUntil(worker, () => Current().Status == "failed");
+        Assert.Contains("Lead 回复无法导入", Assert.Single(Current().Tasks).Error);
         Assert.Throws<CanvasCollaborationException>(() => collaboration.GetLeadDraft(owner, canvasId, started.Id));
         Assert.Empty(chat.Pending);
     }
@@ -2435,11 +2664,22 @@ public sealed partial class CanvasCollaborationTests : IDisposable
                     $id = $request.id
                     switch ($request.method) {
                         'initialize' { [Console]::WriteLine('{"id":' + $id + ',"result":{}}') }
-                        'thread/start' { [Console]::WriteLine('{"id":' + $id + ',"result":{"thread":{"id":"fixture-thread"}}}') }
+                        'thread/start' {
+                            if ((Test-Path -LiteralPath 'canvas-tool.mark') -and $request.params.dynamicTools[0].name -ne 'canvas_files') { exit 12 }
+                            [Console]::WriteLine('{"id":' + $id + ',"result":{"thread":{"id":"fixture-thread"}}}')
+                        }
                         'turn/start' {
-                            [Console]::WriteLine('{"id":' + $id + ',"result":{}}')
+                            [Console]::WriteLine('{"id":' + $id + ',"result":{"turn":{"id":"fixture-turn"}}}')
                             [IO.File]::WriteAllText((Join-Path (Get-Location).Path "started-$PID.mark"), '')
                             while (-not (Test-Path -LiteralPath 'release.mark')) { Start-Sleep -Milliseconds 30 }
+                            if (Test-Path -LiteralPath 'canvas-tool.mark') {
+                                [Console]::WriteLine('{"id":"denied","method":"item/tool/call","params":{"threadId":"other-thread","turnId":"fixture-turn","callId":"wrong","tool":"canvas_files","arguments":{"action":"append","file":"findings.md","markdown":"outside thread"}}}')
+                                $denied = ConvertFrom-Json -InputObject ([Console]::ReadLine())
+                                if ($denied.id -ne 'denied' -or $denied.result.success -ne $false) { exit 13 }
+                                [Console]::WriteLine('{"id":"allowed","method":"item/tool/call","params":{"threadId":"fixture-thread","turnId":"fixture-turn","callId":"write","tool":"canvas_files","arguments":{"action":"append","file":"findings.md","markdown":"fixture from active Codex"}}}')
+                                $allowed = ConvertFrom-Json -InputObject ([Console]::ReadLine())
+                                if ($allowed.id -ne 'allowed' -or $allowed.result.success -ne $true) { exit 14 }
+                            }
                             if (-not (Test-Path -LiteralPath 'empty-answer.mark')) {
                                 [Console]::WriteLine('{"method":"item/agentMessage/delta","params":{"delta":"fixture response"}}')
                             }
@@ -2459,11 +2699,23 @@ public sealed partial class CanvasCollaborationTests : IDisposable
                     id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
                     case "$line" in
                         *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
-                        *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"fixture-thread"}}}\n' "$id" ;;
+                        *'"method":"thread/start"'*)
+                            if [ -f canvas-tool.mark ]; then
+                                case "$line" in *'"name":"canvas_files"'*) ;; *) exit 12 ;; esac
+                            fi
+                            printf '{"id":%s,"result":{"thread":{"id":"fixture-thread"}}}\n' "$id" ;;
                         *'"method":"turn/start"'*)
-                            printf '{"id":%s,"result":{}}\n' "$id"
+                            printf '{"id":%s,"result":{"turn":{"id":"fixture-turn"}}}\n' "$id"
                             : >"started-$$.mark"
                             while [ ! -f release.mark ]; do sleep 0.05; done
+                            if [ -f canvas-tool.mark ]; then
+                                printf '%s\n' '{"id":"denied","method":"item/tool/call","params":{"threadId":"other-thread","turnId":"fixture-turn","callId":"wrong","tool":"canvas_files","arguments":{"action":"append","file":"findings.md","markdown":"outside thread"}}}'
+                                IFS= read -r denied
+                                case "$denied" in *'"id":"denied"'*'"success":false'*) ;; *) exit 13 ;; esac
+                                printf '%s\n' '{"id":"allowed","method":"item/tool/call","params":{"threadId":"fixture-thread","turnId":"fixture-turn","callId":"write","tool":"canvas_files","arguments":{"action":"append","file":"findings.md","markdown":"fixture from active Codex"}}}'
+                                IFS= read -r allowed
+                                case "$allowed" in *'"id":"allowed"'*'"success":true'*) ;; *) exit 14 ;; esac
+                            fi
                             if [ ! -f empty-answer.mark ]; then
                                 printf '%s\n' '{"method":"item/agentMessage/delta","params":{"delta":"fixture response"}}'
                             fi
@@ -2695,12 +2947,12 @@ public sealed partial class CanvasCollaborationTests : IDisposable
             return connection.Insertable(new AiChatMessage { SessionId = session, Role = "assistant", Content = answer }).ExecuteReturnBigIdentity();
         }
 
-        public void Complete(string session, string answer)
+        public void Complete(string session, string answer, ChatCommandStore.Lease? journal = null)
         {
             Assert.True(Pending.TryRemove(session, out var job));
             var saved = SaveReply(session, answer);
-            using var lease = new ChatCommandStore(db).Begin(job.Request, job.User)!;
-            lease.Append(new() { Type = "completed", Metadata = { ["assistant_message_id"] = saved } });
+            using var lease = journal == null ? new ChatCommandStore(db).Begin(job.Request, job.User) : null;
+            (journal ?? lease)!.Append(new() { Type = "completed", Metadata = { ["assistant_message_id"] = saved } });
             job.Finished.SetResult();
         }
 

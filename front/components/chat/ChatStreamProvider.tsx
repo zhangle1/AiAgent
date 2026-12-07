@@ -33,13 +33,15 @@ type ChatStreamContextValue = {
   streams: Record<string, ChatStreamRecord>;
   startStream: (request: ChatCompleteRequest) => string;
   cancelStream: (streamId: string) => Promise<void>;
-  observeDelivery: (row: ChatDelivery) => void;
+  observeDelivery: (row: ObservedChatDelivery) => void;
   retryStream: (streamId: string) => void;
   dismissFailedStream: (streamId: string) => boolean;
   markSessionViewed: (sessionId: string) => void;
   clearFinishedStreams: (sessionId: string) => void;
   activateCodexRuntime: (projectId: number, codexModelId?: string, codexReasoningEffort?: string, codexSandboxMode?: CodexSandboxMode) => void;
 };
+
+export type ObservedChatDelivery = Pick<ChatDelivery, "command_id" | "session_id" | "agent">;
 
 const ChatStreamContext = createContext<ChatStreamContextValue | null>(null);
 
@@ -129,7 +131,10 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
       } });
     };
     void streamCompleteChat(streamRequest, (event) => {
-      if (event.type === "session_ready") window.dispatchEvent(new Event("aiagent:sessions-updated"));
+      if (event.type === "session_ready") {
+        window.dispatchEvent(new Event("aiagent:sessions-updated"));
+        if (request.recover_only) window.dispatchEvent(new CustomEvent("aiagent:chat-history-ready", { detail: { sessionId } }));
+      }
       receivedAt = Date.now();
       const needsUpdate = pendingEvents.length === 0;
       const firstText = firstContent && !!event.content && (event.type === "content" || event.type === "done");
@@ -293,7 +298,7 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(timer);
   }, [retryStream]);
 
-  const observeDelivery = useCallback((row: ChatDelivery) => {
+  const observeDelivery = useCallback((row: ObservedChatDelivery) => {
     const entry = [...requestsRef.current].find(([, request]) =>
       request.command_id === row.command_id && request.session_id === row.session_id);
     const id = entry?.[0] ?? row.command_id;

@@ -13,7 +13,8 @@ public sealed record CanvasCollaborationApproval(
     [property: JsonPropertyName("new_lead_project_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? NewLeadProjectId = null,
     [property: JsonPropertyName("announcement_lead_node_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AnnouncementLeadNodeId = null,
     [property: JsonPropertyName("dependency_lead_node_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DependencyLeadNodeId = null,
-    [property: JsonPropertyName("max_parallel_tasks"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxParallelTasks = null);
+    [property: JsonPropertyName("max_parallel_tasks"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxParallelTasks = null,
+    [property: JsonPropertyName("area_files"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AreaFiles = null);
 
 public sealed record CanvasDispatchCapacityDto([property: JsonPropertyName("in_use")] int InUse,
     [property: JsonPropertyName("user_limit")] int UserLimit,
@@ -40,7 +41,9 @@ public sealed record CanvasTaskAssignment(
     [property: JsonPropertyName("task_snapshot_sha256"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TaskSnapshotSha256 = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Title = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Agent = null,
-    [property: JsonPropertyName("expected_deliverable"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExpectedDeliverable = null);
+    [property: JsonPropertyName("expected_deliverable"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExpectedDeliverable = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Area = null,
+    [property: JsonPropertyName("read_areas"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? ReadAreas = null);
 
 public sealed record CanvasProjectTaskDraftRequest([property: JsonPropertyName("task_ids")] IReadOnlyList<long> TaskIds);
 
@@ -87,6 +90,8 @@ public sealed record CanvasTaskHandoff(
     public IReadOnlyList<CanvasTaskDeliverable>? Deliverables { get; init; }
     [JsonPropertyName("expected_deliverable"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ExpectedDeliverable { get; init; }
+    [JsonPropertyName("shared_area"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SharedArea { get; init; }
 }
 
 public sealed record CanvasHandoffReply(string Output, bool Truncated);
@@ -95,6 +100,25 @@ public sealed record CanvasTaskDeliverable(string Id, string Title, string Kind,
     [property: JsonPropertyName("content_sha256")] string ContentSha256, bool Truncated);
 
 public sealed record CanvasTaskDeliverableContent(string Markdown);
+
+public sealed record CanvasTaskOutputEvent(long Sequence, string Kind, string? Text, bool Truncated = false);
+
+public sealed record CanvasTaskObservation(IReadOnlyList<CanvasTaskOutputEvent> Events,
+    [property: JsonPropertyName("next_after")] long NextAfter,
+    [property: JsonPropertyName("has_more")] bool HasMore, bool Watching, string Status);
+
+public sealed record CanvasAreaNoteRequest([property: JsonPropertyName("command_id")] string CommandId, string Area, string Text,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? File = null,
+    [property: JsonPropertyName("task_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TaskId = null);
+
+public sealed record CanvasAreaNote(string Id, string Area, int Version, string Text, string Author,
+    [property: JsonPropertyName("published_at")] DateTime PublishedAt,
+    [property: JsonPropertyName("source_node_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SourceNodeId = null,
+    [property: JsonPropertyName("source_attempt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? SourceAttempt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? File = null,
+    [property: JsonPropertyName("is_deliverable"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool IsDeliverable = false);
+
+public sealed record CanvasPlanningLead([property: JsonPropertyName("run_id")] string RunId, CanvasCollaborationTask Task);
 
 public sealed record CanvasAnnouncementRequest(
     [property: JsonPropertyName("command_id")] string CommandId, string Text);
@@ -162,7 +186,9 @@ public sealed record CanvasCollaborationRun(string Id, int Version, string Statu
     [property: JsonPropertyName("goal_version")] int GoalVersion = 1,
     [property: JsonPropertyName("max_parallel_tasks")] int MaxParallelTasks = 10,
     [property: JsonPropertyName("materials_version")] int MaterialsVersion = 1,
-    [property: JsonPropertyName("acceptance_receipt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CanvasAcceptanceReceipt? AcceptanceReceipt = null);
+    [property: JsonPropertyName("acceptance_receipt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CanvasAcceptanceReceipt? AcceptanceReceipt = null,
+    [property: JsonPropertyName("area_notes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<CanvasAreaNote>? AreaNotes = null,
+    [property: JsonPropertyName("planning_lead"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CanvasPlanningLead? PlanningLead = null);
 
 public sealed record CanvasCollaborationTask(
     [property: JsonPropertyName("node_id")] string NodeId,
@@ -181,7 +207,11 @@ public sealed record CanvasCollaborationTask(
     [property: JsonPropertyName("materials_version"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaterialsVersion = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<CanvasTaskHandoff>? Handoffs = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<CanvasTaskDeliverable>? Deliverables = null,
-    [property: JsonPropertyName("expected_deliverable"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExpectedDeliverable = null);
+    [property: JsonPropertyName("expected_deliverable"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExpectedDeliverable = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Area = null,
+    [property: JsonPropertyName("area_version"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? AreaVersion = null,
+    [property: JsonPropertyName("read_areas"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? ReadAreas = null,
+    [property: JsonPropertyName("live_command_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LiveCommandId = null);
 
 public sealed record CanvasWriteArtifact(
     [property: JsonPropertyName("repository_id")] long RepositoryId,

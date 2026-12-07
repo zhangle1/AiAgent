@@ -18,6 +18,7 @@ public sealed partial class CanvasCollaborationService
     private sealed record AgentReport(IReadOnlyList<AgentNote?>? Notes, string? Announcement,
         [property: JsonPropertyName("proposed_tasks")] IReadOnlyList<AgentProposedTask?>? ProposedTasks,
         [property: JsonPropertyName("task_dependencies")] IReadOnlyList<AgentDependencyAddition?>? TaskDependencies,
+        [property: JsonPropertyName("area_notes")] IReadOnlyList<string?>? AreaNotes,
         IReadOnlyList<AgentDeliverable?>? Deliverables);
     internal sealed record AgentReportResult(CanvasAnnouncement? Announcement, IReadOnlyList<AgentDependencyAddition?>? TaskDependencies);
 
@@ -30,6 +31,8 @@ public sealed partial class CanvasCollaborationService
             .AppendLine("deliverables 示例：" + """[{"title":"测试记录","kind":"test_evidence","markdown":"- 命令：...\n- 结果：..."}]""");
         if (mayAnnounce)
             message.AppendLine("你是本次获准代发公告的 Lead。必要时可在同一代码块的 announcement 字段写一条后续任务可参考的团队公告，最长 2000 字。");
+        if (step.Area != null)
+            message.AppendLine("如有供本区后续任务领取的补充资料，可用 area_notes 提交最多两条字符串，每条最多 1600 字。平台按已批准区域追加，正文中的区域名称不会改变写入范围。");
         if (CanProposeSubtasks(plan, step))
             message.AppendLine($"如需追加工作，可给 proposed_tasks 添加最多 3 项建议，每项填写 title、instruction 和 expected_deliverable，等用户审核后再执行。预期交付最多 {MaxExpectedDeliverableCharacters} 字。不要为建议指定权限或仓库。");
         if (plan.DependencyLeadNodeId == step.NodeId)
@@ -52,7 +55,9 @@ public sealed partial class CanvasCollaborationService
         var reply = AgentReply(db, step.SessionId, step.MessageId.Value);
         if (reply == null) return null;
         var report = ReadAgentReport(reply);
-        step.Deliverables = DescribeDeliverables(reply, report).Select(item => item.Metadata).ToArray();
+        var files = DescribeDeliverables(reply, report).ToArray();
+        step.Deliverables = files.Select(item => item.Metadata).ToArray();
+        if (plan.AreaFiles) PublishAreaDeliverables(plan, step, files, events);
         if (!HasExpectedTaskOutput(step) || report == null || report.Notes is { Count: > 3 }) return null;
 
         if (report.Notes != null)
@@ -68,6 +73,7 @@ public sealed partial class CanvasCollaborationService
             }
         }
         CollectSubtaskProposals(plan, step, report.ProposedTasks, events);
+        CollectAreaNotes(plan, step, report.AreaNotes, events);
         var dependencies = plan.DependencyLeadNodeId == step.NodeId ? report.TaskDependencies : null;
         if (plan.AnnouncementLeadNodeId != step.NodeId || report.Announcement?.Trim() is not { Length: > 0 and <= 2000 } body)
             return new(null, dependencies);

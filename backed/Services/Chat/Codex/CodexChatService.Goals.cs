@@ -214,7 +214,7 @@ public sealed partial class CodexChatService : IChatGoalControl
                     threadId = goal.ThreadId, clientUserMessageId = Guid.NewGuid().ToString("N"), input = BuildTurnInput(request),
                     cwd = workspace, effort = model.ReasoningEffort, approvalPolicy = "never", sandboxPolicy = new { type = ToAppServerSandboxPolicy(_sandboxMode) }
                 } }, token);
-                await ReadTurnAsync(_stdout, turnId, state, onEvent, _turnIdleTimeout, token);
+                await ReadTurnAsync(_process, _stdout, turnId, goal.ThreadId!, state, onEvent, _turnIdleTimeout, token);
                 await Publish(await Rpc("thread/goal/get", new { threadId = goal.ThreadId }));
                 // Native Codex owns continuation scheduling. Never launch a competing turn/start loop.
                 while ((goal.Status == "active" || state.ActiveTurn) && state.TurnStatus == "completed")

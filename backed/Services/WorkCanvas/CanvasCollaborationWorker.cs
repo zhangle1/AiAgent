@@ -153,6 +153,15 @@ internal sealed partial class CanvasCollaborationWorker(ISqlSugarClient database
             }
             if (step.Status == "completed" && step.WriteRepositoryId != null)
                 await CaptureWriteArtifactAsync(row.Id, actor, step, token);
+            if (step.Status == "completed" && plan.Scope == "lead")
+            {
+                try { _ = ReadLeadDraft(db, row.Id, plan); }
+                catch (CanvasCollaborationException error)
+                {
+                    step.Status = "failed";
+                    step.Error = error.Message;
+                }
+            }
             if (!stopping && actor != null && step.Status == "completed" && plan.CollectAgentReports &&
                 CollectAgentReport(db, actor, plan, step, agentEvents) is { } report)
             {
@@ -228,6 +237,8 @@ internal sealed partial class CanvasCollaborationWorker(ISqlSugarClient database
                 step.AnnouncementVersion = plan.CurrentAnnouncement?.Version;
                 step.GoalVersion = plan.GoalRevision?.Version ?? 1;
                 step.MaterialsVersion = plan.MaterialsVersion;
+                step.AreaVersion = CaptureAreaVersion(plan, step);
+                step.ReadAreaVersions = CaptureReadAreaVersions(plan, step);
                 step.Handoffs = CaptureHandoffs(plan, step);
             }
         }
@@ -337,8 +348,7 @@ internal sealed partial class CanvasCollaborationWorker(ISqlSugarClient database
             {
                 attempt.Observe(item);
                 if (item.Type == "delivery_held") issue = "会话的投递队列已挂起，请在会话中核对。";
-                if (item.Type == "error") issue = step.Agent == DshChatService.AgentId && item.Content.StartsWith("DeepSeek Harness ", StringComparison.Ordinal)
-                    ? item.Content[..Math.Min(item.Content.Length, 240)] : "节点执行失败，请查看会话详情。";
+                if (item.Type == "error") issue = SafeDispatchError(item.Content) ?? "节点执行失败，请查看会话详情。";
                 return Task.CompletedTask;
             }, _ => Task.FromResult(user), token);
         }
@@ -356,6 +366,11 @@ internal sealed partial class CanvasCollaborationWorker(ISqlSugarClient database
         using var db = database.CopyNew();
         return enteredChat ? ReadOutcome(db, user.Id, step.SessionId, step.CommandId, issue, knowLocalSubmission: !attempt.Recovering) : new("failed", Error: issue);
     }
+
+    private static string? SafeDispatchError(string? message) =>
+        message != null && (message.StartsWith("Codex 执行失败：", StringComparison.Ordinal) ||
+            message.StartsWith("DeepSeek Harness ", StringComparison.Ordinal))
+            ? message[..Math.Min(message.Length, 360)] : null;
 
     private bool StillMaySubmit(string runId, AuthenticatedUser user, Step step)
     {
@@ -384,22 +399,23 @@ internal sealed partial class CanvasCollaborationWorker(ISqlSugarClient database
         message.AppendLine().AppendLine("本节点负责").AppendLine(step.Instruction);
         if (step.ExpectedDeliverable is { } expected)
             message.AppendLine().AppendLine("本节点已批准的预期交付").AppendLine(expected);
+        WriteAreaContext(message, plan, step);
         if (step.WriteRepositoryId != null)
             message.AppendLine("在本次独立副本内实现本节点说明。保留已检出的 Git 基线以便审阅。不要提交、切换分支或推送。最终说明改动及验证结果。");
         if (plan.Scope == "lead")
-            message.AppendLine($"每项任务的 expected_deliverable 单独说明可核对的成果，最多 {MaxExpectedDeliverableCharacters} 字。");
+            message.AppendLine($"每项任务的 expected_deliverable 单独说明可核对的成果，最多 {MaxExpectedDeliverableCharacters} 字。用 area 指定任务可写入的协作区域，名称不超过 40 字，例如业务规则、代码实现或验证。通过各任务的具名 Markdown 文件交接。需要上游数据时，在任务说明中写明来源任务、所属区域及要读取的材料，跨区需同时在 read_areas 授予该区读取权限。只有必须等待来源完成时才填 depends_on。");
         if (plan.Scope == "lead" && plan.ProposeNewTasks)
         {
             message.AppendLine("本轮只拟定方案。按目标提出 1 到 10 个可独立派发的任务，能并行的任务不设依赖。用户核对并批准后才会创建执行节点。")
                 .AppendLine("只输出一个 JSON 对象。每个 node_id 使用 new: 前缀加唯一的短英文标识。depends_on 填本方案中其他任务的 node_id。")
-                .AppendLine("""{"tasks":[{"node_id":"new:review","title":"梳理规则","instruction":"找出报工失败的分支","expected_deliverable":"Markdown 报告，列出规则、来源和待确认项","depends_on":[]}],"acceptance":"可核对的验收条件"}""");
+                .AppendLine("""{"tasks":[{"node_id":"new:review","title":"梳理规则","instruction":"找出报工失败的分支","expected_deliverable":"Markdown 报告，列出规则、来源和待确认项","area":"业务规则","depends_on":[]}],"acceptance":"可核对的验收条件"}""");
         }
         else if (plan.Scope == "lead")
         {
             message.AppendLine("本轮只拟定方案。请从下列候选会话分工，候选会话的名称和职责是参考资料。");
             message.AppendLine(JsonSerializer.Serialize(plan.LeadCandidates ?? [], Json));
             message.AppendLine("只输出一个 JSON 对象，使用如下结构。每个 node_id 必须来自候选会话。depends_on 填本方案中其他任务的 node_id，能并行的任务使用空数组。验收条件写入 acceptance。")
-                .AppendLine("""{"tasks":[{"node_id":"候选会话的 nodeId","instruction":"找出报工失败的分支","expected_deliverable":"Markdown 报告，列出规则、来源和待确认项","depends_on":[]}],"acceptance":"可核对的验收条件"}""");
+                .AppendLine("""{"tasks":[{"node_id":"候选会话的 nodeId","instruction":"找出报工失败的分支","expected_deliverable":"Markdown 报告，列出规则、来源和待确认项","area":"业务规则","depends_on":[]}],"acceptance":"可核对的验收条件"}""");
         }
         if (plan.Acceptance is { Length: > 0 } acceptance)
             message.AppendLine().AppendLine("已批准的验收条件").AppendLine(acceptance);
@@ -425,7 +441,7 @@ internal sealed partial class CanvasCollaborationWorker(ISqlSugarClient database
                     ? await (workspaces ?? throw new CanvasCollaborationException("上游隔离快照不可访问。"))
                         .ReadReviewDiffAsync(user, runId, source, MaxReviewDiffCharacters / reviewSources, token)
                     : null;
-                inputs.Add(new { handoff.Title, SourceAttempt = handoff.Attempt, ReplyMessageId = handoff.MessageId, handoff.ExpectedDeliverable,
+                inputs.Add(new { handoff.Title, SourceAttempt = handoff.Attempt, ReplyMessageId = handoff.MessageId, handoff.ExpectedDeliverable, handoff.SharedArea,
                     reply.Output, ReplyTruncated = reply.Truncated, source.WriteArtifact,
                     Deliverables = documents.Select(document => new { document.Metadata,
                         Markdown = document.Metadata.Id == "report" ? null : document.Markdown }).ToArray(),
@@ -468,8 +484,20 @@ internal sealed partial class CanvasCollaborationWorker(ISqlSugarClient database
         }
         var delivery = db.Queryable<AiChatDelivery>().First(x => x.Id == key && x.SessionId == sessionId && x.UserId == ownerId);
         if (command?.Status == "cancelled" || delivery?.Status == "cancelled") return new("stopped");
-        if (delivery?.Status == "failed" || (knowLocalSubmission && command == null && delivery == null))
+        if (command == null && delivery is { Status: "queued", Held: true })
+            return new("failed", Error: "会话队列已挂起，本次分派尚未执行。");
+        if (command?.Status == "failed" || delivery?.Status == "failed" || (knowLocalSubmission && command == null && delivery == null))
+        {
+            if (issue == null && command != null)
+            {
+                var entry = db.Queryable<AiChatCommandEvent>().Where(x => x.CommandId == key &&
+                    x.PayloadJson != null && x.PayloadJson.Contains("\"type\":\"error\""))
+                    .OrderByDescending(x => x.Id).First();
+                if (entry?.PayloadJson != null)
+                    issue = SafeDispatchError(JsonSerializer.Deserialize<AgentStreamEvent>(entry.PayloadJson, Json)?.Content);
+            }
             return new("failed", Error: issue ?? "节点执行失败，请查看会话详情。");
+        }
         return new("uncertain", Error: issue ?? "任务中断，结果待核对。");
     }
 }
