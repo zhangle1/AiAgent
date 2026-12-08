@@ -95,16 +95,45 @@ export function AppSidebar({ compact = false, authStatus, resizeHandle }: { comp
   const sessionMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const load = () => {
-      void Promise.all([listSessions(), getCodeProjects()])
-        .then(([nextSessions, nextProjects]) => { setSessions(nextSessions); setProjects(nextProjects); })
-        .catch(() => { setSessions([]); setProjects([]); });
-      void listProjectSessionPreferences().then(setProjectPreferences).catch(() => setProjectPreferences([]));
-      void getChatSidebarPreference().then(setSidebarPreference).catch(() => setSidebarPreference({ project_sort_mode: "recent" }));
+    const controller = new AbortController();
+    let loadingSessions = false;
+    let refreshAgain = false;
+    let timer: number | undefined;
+    const refreshSessions = () => {
+      if (loadingSessions) {
+        refreshAgain = true;
+        return;
+      }
+      loadingSessions = true;
+      void listSessions(controller.signal)
+        .then(next => { if (!controller.signal.aborted) setSessions(next); })
+        .catch(() => { /* Keep the current sidebar through a transient refresh failure. */ })
+        .finally(() => {
+          loadingSessions = false;
+          if (!refreshAgain || controller.signal.aborted) return;
+          refreshAgain = false;
+          refreshSessions();
+        });
     };
-    load();
-    window.addEventListener("aiagent:sessions-updated", load);
-    return () => window.removeEventListener("aiagent:sessions-updated", load);
+    const scheduleSessionsRefresh = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(refreshSessions, 200);
+    };
+    const loadWorkspace = () => {
+      refreshSessions();
+      void getCodeProjects().then(next => { if (!controller.signal.aborted) setProjects(next); }).catch(() => {});
+      void listProjectSessionPreferences().then(next => { if (!controller.signal.aborted) setProjectPreferences(next); }).catch(() => {});
+      void getChatSidebarPreference().then(next => { if (!controller.signal.aborted) setSidebarPreference(next); }).catch(() => {});
+    };
+    loadWorkspace();
+    window.addEventListener("aiagent:sessions-updated", loadWorkspace);
+    window.addEventListener("aiagent:chat-session-messages-updated", scheduleSessionsRefresh);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+      window.removeEventListener("aiagent:sessions-updated", loadWorkspace);
+      window.removeEventListener("aiagent:chat-session-messages-updated", scheduleSessionsRefresh);
+    };
   }, [pathname]);
 
   useEffect(() => {

@@ -49,6 +49,14 @@ const CANVAS_WIDTH = 2400;
 const CANVAS_HEIGHT = 1400;
 const NODE_WIDTH = 288;
 const NODE_HEIGHT = 266;
+const DEFAULT_DRAWER_WIDTH = 860;
+const MIN_DRAWER_WIDTH = 480;
+
+function clampDrawerWidth(width: number, drawer: HTMLElement) {
+  const available = drawer.parentElement?.clientWidth ?? window.innerWidth;
+  const maximum = getComputedStyle(drawer).position === "relative" ? Math.floor(available * 0.6) : available - 48;
+  return Math.min(maximum, Math.max(MIN_DRAWER_WIDTH, width));
+}
 
 function linkPoints(source: WorkCanvasNode, target: WorkCanvasNode) {
   const width = NODE_WIDTH;
@@ -98,7 +106,7 @@ function WorkCanvas() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [leftWidth, setLeftWidth] = useState(256);
-  const [rightWidth, setRightWidth] = useState(720);
+  const [rightWidth, setRightWidth] = useState(DEFAULT_DRAWER_WIDTH);
   const [leftOpen, setLeftOpen] = useState(true);
   const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false);
   const [rightPinned, setRightPinned] = useState(false);
@@ -179,7 +187,7 @@ function WorkCanvas() {
   useEffect(() => {
     try {
       setLeftWidth(Number(localStorage.getItem("work-canvas:left-width")) || 256);
-      setRightWidth(Number(localStorage.getItem("work-canvas:right-width")) || 720);
+      setRightWidth(Number(localStorage.getItem("work-canvas:right-width")) || DEFAULT_DRAWER_WIDTH);
       setLeftOpen(localStorage.getItem("work-canvas:left-open") !== "false");
       setRightPinned(localStorage.getItem("work-canvas:right-pinned") === "true");
     } catch {
@@ -209,31 +217,55 @@ function WorkCanvas() {
     }
   };
   const beginResize = (side: "left" | "right", event: React.PointerEvent) => {
+    if (event.button !== 0) return;
     event.preventDefault();
+    resizeCleanupRef.current?.();
+    const drawer = event.currentTarget.closest<HTMLElement>("[data-canvas-right]");
     const startX = event.clientX;
-    const startWidth = side === "left" ? leftWidth : rightWidth;
+    const startWidth = side === "left" ? leftWidth : drawer?.offsetWidth ?? rightWidth;
+    let currentWidth = startWidth;
+    const element = document.documentElement;
+    const previousCursor = element.style.cursor;
+    const previousUserSelect = element.style.userSelect;
     const move = (next: PointerEvent) => {
+      if (next.pointerId !== event.pointerId) return;
       const raw = side === "left" ? startWidth + next.clientX - startX : startWidth + startX - next.clientX;
-      const width = Math.min(side === "left" ? 480 : Math.max(520, window.innerWidth - 360), Math.max(side === "left" ? 190 : 420, raw));
-      if (side === "left") setLeftWidth(width);
-      else setRightWidth(width);
+      currentWidth = drawer ? clampDrawerWidth(raw, drawer) : Math.min(480, Math.max(190, raw));
+      if (side === "left") setLeftWidth(currentWidth);
+      else setRightWidth(currentWidth);
     };
-    const finish = () => {
+    const finish = (next?: PointerEvent) => {
+      if (next && next.pointerId !== event.pointerId) return;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", finish);
-      const element = document.documentElement;
-      element.style.cursor = "";
-      element.style.userSelect = "";
-      const current = side === "left" ? document.querySelector<HTMLElement>("[data-canvas-left]")?.offsetWidth : document.querySelector<HTMLElement>("[data-canvas-right]")?.offsetWidth;
-      if (current) persistPanelState(`work-canvas:${side}-width`, String(current));
+      window.removeEventListener("pointercancel", finish);
+      element.style.cursor = previousCursor;
+      element.style.userSelect = previousUserSelect;
+      if (currentWidth !== startWidth) persistPanelState(`work-canvas:${side}-width`, String(currentWidth));
       resizeCleanupRef.current = null;
     };
-    document.documentElement.style.cursor = "col-resize";
-    document.documentElement.style.userSelect = "none";
+    element.style.cursor = "col-resize";
+    element.style.userSelect = "none";
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
     resizeCleanupRef.current = finish;
   };
+
+  const rightResizeHandle = <div role="separator" aria-orientation="vertical" aria-label="调整会话工作区宽度" tabIndex={0}
+    title="拖动调整会话宽度" onPointerDown={event => beginResize("right", event)}
+    onKeyDown={event => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      const drawer = event.currentTarget.closest<HTMLElement>("[data-canvas-right]");
+      if (!drawer) return;
+      event.preventDefault();
+      const width = clampDrawerWidth(drawer.offsetWidth + (event.key === "ArrowLeft" ? 32 : -32), drawer);
+      setRightWidth(width);
+      persistPanelState("work-canvas:right-width", String(width));
+    }}
+    className="absolute inset-y-0 left-0 z-50 hidden w-3 -translate-x-1/2 cursor-col-resize touch-none place-items-center outline-none hover:bg-blue-100/80 focus-visible:bg-blue-100 md:grid">
+    <span className="h-8 w-0.5 rounded-full bg-slate-300" aria-hidden="true" />
+  </div>;
 
   const refreshList = async () => {
     const next = await listWorkCanvases();
@@ -990,13 +1022,16 @@ function WorkCanvas() {
             </>}
           </div>}
           {areaView && canvas && featuredCollaboration && <CanvasTeamAreas key={featuredCollaboration.id} canvasId={canvas.id}
-            run={featuredCollaboration} lead={planningLead} selectedNode={selectedId}
+            run={featuredCollaboration} previousTeam={previousTeam} lead={planningLead} selectedNode={selectedId}
             onLead={() => {
               if (planningRunId) { setSelectedId(null); setLeadInspectorId(planningRunId); }
               else setRunPanel({ canvasId: canvas.id, runId: featuredCollaboration.id, tab: "tasks" });
             }}
             onReviewLead={() => setRunPanel({ canvasId: canvas.id, runId: featuredCollaboration.id, tab: "tasks" })}
-            onTask={task => setSelectedId(task.node_id)} onChange={run => setInspectedRunUpdate({ canvasId: canvas.id, run })} />}
+            onTask={(task, run) => {
+              if (run.id !== featuredCollaboration.id) setCanvasRun({ canvasId: canvas.id, runId: run.id });
+              openCollaborationSession(task.node_id, task.session_id);
+            }} onChange={run => setInspectedRunUpdate({ canvasId: canvas.id, run })} />}
           {areaView && !featuredCollaboration && <section aria-label="团队工作区" className="grid min-h-0 flex-1 place-items-center bg-slate-50 p-5 text-center">
             <div>
               <h2 className="text-base font-semibold text-slate-900">团队工作区</h2>
@@ -1155,14 +1190,14 @@ function WorkCanvas() {
           </div>
           {selected && (
             <>
-              {dockSession && <div role="separator" aria-label="调整会话工作区宽度" onPointerDown={(event) => beginResize("right", event)} className="z-30 -mx-0.5 hidden w-1 cursor-col-resize bg-transparent transition hover:bg-blue-400 xl:block" />}
               <aside
                 data-canvas-right
-                className={`absolute inset-y-0 right-0 z-40 flex min-w-0 max-w-full shrink-0 flex-col border-l border-slate-200 bg-white shadow-[-8px_0_24px_rgba(15,23,42,0.10)] sm:max-w-[calc(100%-2rem)] ${dockSession ? "xl:relative xl:z-auto xl:max-w-[60%]" : ""}`}
+                className={`absolute inset-y-0 right-0 z-40 flex min-w-0 max-w-full shrink-0 flex-col border-l border-slate-200 bg-white shadow-[-8px_0_24px_rgba(15,23,42,0.10)] sm:max-w-[calc(100%_-_3rem)] ${dockSession ? "xl:relative xl:z-auto xl:max-w-[60%]" : ""}`}
                 style={{
                   width: rightWidth,
                 }}
               >
+                {rightResizeHandle}
                 {(() => {
                   const selectedStream = streamBySession[selected.session_id];
                   return <div className="flex h-11 shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3">
@@ -1207,8 +1242,10 @@ function WorkCanvas() {
               </aside>
             </>
           )}
-          {!selected && canvas && planningRunId && planningLead && leadInspectorId === planningRunId && <aside aria-label="Lead 执行窗口"
-            className="absolute inset-y-0 right-0 z-40 flex w-full max-w-xl flex-col border-l border-indigo-200 bg-white shadow-lg">
+          {!selected && canvas && planningRunId && planningLead && leadInspectorId === planningRunId && <aside data-canvas-right aria-label="Lead 执行窗口"
+            className="absolute inset-y-0 right-0 z-40 flex max-w-full flex-col border-l border-indigo-200 bg-white shadow-lg sm:max-w-[calc(100%_-_3rem)]"
+            style={{ width: rightWidth }}>
+            {rightResizeHandle}
             <header className="flex shrink-0 items-center gap-2 border-b border-indigo-100 bg-indigo-50 px-3 py-2 text-sm">
               <span className="font-semibold text-indigo-800">Lead</span><span className="min-w-0 flex-1 truncate">{planningLead.title}</span>
               <button type="button" aria-label="关闭 Lead 执行窗口" onClick={() => setLeadInspectorId(null)} className="icon-button"><X size={16} /></button>

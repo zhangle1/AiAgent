@@ -112,7 +112,15 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
             if (request.CodexSandboxMode == "workspace-write" && isolatedWorkspace == null) throw new UnauthorizedAccessException("已批准的隔离工作区不可用。");
             request.CodexSandboxMode = isolatedWorkspace == null ? "read-only" : "workspace-write";
         }
-        var model = _modelPolicy.ResolveModel(request.CodexModelId, request.CodexReasoningEffort);
+        var usedDefault = false;
+        var model = canvasCommand && request.Goal == null && string.IsNullOrWhiteSpace(request.CodexReasoningEffort)
+            ? _modelPolicy.ResolveCanvasPreset(request.CodexModelId, out usedDefault)
+            : _modelPolicy.ResolveModel(request.CodexModelId, request.CodexReasoningEffort);
+        if (usedDefault)
+        {
+            CanvasCollaborationService.RequireProviderAdmission(_db, request);
+            diagnostics.Fact("canvas_default_model_fallback", 1);
+        }
         if (request.Goal != null && (!_configuration.GetValue("Codex:GoalModeEnabled", true) || !string.IsNullOrWhiteSpace(model.ProfileName)))
             throw new InvalidOperationException("目标模式已关闭，或当前模型使用 exec Profile；请选择 Codex app-server 模型。");
         request.CodexModelId = model.Id;

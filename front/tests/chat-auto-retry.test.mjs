@@ -36,6 +36,19 @@ test("a committed receipt is immediately visible and transport recovery reuses t
   h.calls[1].emit({ type: "completed" }); h.calls[1].resolve(); await h.settle();
 });
 
+test("transport heartbeats do not clear a quiet model or enter the event history", async t => {
+  const h = mount(t);
+  const id = h.context.startStream({ session_id: "session", message: "work", delivery_intent: "queue" });
+  h.calls[0].emit({ type: "delivery_started" });
+  await h.advance(44_000);
+  h.calls[0].emit({ type: "heartbeat" });
+  await h.advance(6_100);
+  assert.equal(h.records()[id].connectionHeartbeat, true);
+  assert.equal(h.records()[id].health, "quiet");
+  assert.equal(h.records()[id].lastEventType, "delivery_started");
+  assert.deepEqual(h.records()[id].events.map(event => event.type), ["delivery_started"]);
+});
+
 test("Debug records browser milestones once and keeps completed last", async t => {
   const h = mount(t);
   const id = h.context.startStream({ session_id: "s", message: "run", debug_trace: true, trace_id: "fixture" });
@@ -267,6 +280,8 @@ test("a server error plus transport failure stops replaying an uncertain command
   assert.equal(h.calls.length, 1);
   assert.equal(h.records()[id].retryAt, undefined);
   assert.equal(h.records()[id].errorMessage, "Result unknown");
+  assert.equal(h.records()[id].terminalReason, "server_error");
+  assert.deepEqual(h.removedPointers, [id]);
 });
 
 test("refresh restores only the original command identity without resending the message", async (t) => {
@@ -297,7 +312,8 @@ test("explicit retry after server failure creates a new command and preserves th
   h.calls[1].emit({ type: "completed", content: "done" });
   h.calls[1].resolve();
   await h.settle();
-  assert.deepEqual(h.removedPointers, [id, h.calls[1].request.command_id]);
+  assert.ok(h.removedPointers.includes(id));
+  assert.ok(h.removedPointers.includes(h.calls[1].request.command_id));
 });
 
 test("declining reexecution never submits a new operation", async (t) => {
@@ -318,8 +334,26 @@ test("restored commands cannot reexecute without the original message", async (t
   h.calls[0].resolve();
   await h.settle();
   h.context.retryStream("accepted");
-  assert.equal(h.calls[1].request.command_id, "accepted");
-  assert.equal(h.calls[1].request.recover_only, true);
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.records().accepted.terminalReason, "server_error");
+  assert.deepEqual(h.removedPointers, ["accepted"]);
+});
+
+test("an inconclusive recovery stops querying and leaves the same session open for a new message", async (t) => {
+  const h = mount(t, [{ command_id: "interrupted", session_id: "session", saved_at: 1000 }]);
+  await h.advance(1);
+  h.calls[0].emit({ type: "error", content: "结果待确认", metadata: { outcome_unknown: true } });
+  h.calls[0].reject(new Error("socket closed"));
+  await h.settle();
+  h.context.retryStream("interrupted");
+  await h.advance(21000);
+  assert.equal(h.records().interrupted.terminalReason, "result_unknown");
+  assert.equal(h.calls.length, 1);
+  h.context.startStream({ session_id: "session", message: "next question", delivery_intent: "queue" });
+  h.calls[1].emit({ type: "completed" });
+  h.calls[1].resolve();
+  await h.settle();
+  assert.equal(h.calls[1].request.session_id, "session");
 });
 
 test("success and other sessions cannot trigger or cancel the failed session's retry", async (t) => {

@@ -45,6 +45,38 @@ public sealed partial class ChatCommandTests : IDisposable
     }
     private ChatCompleteRequest Request(string id = "command") => new() { CommandId = id, SessionId = "session", RuntimeUserId = user.Id, Message = "hello" };
 
+    [Fact]
+    public async Task HistoryRefreshReadsOnlyNewMessagesAndKeepsSessionSummary()
+    {
+        db.CodeFirst.InitTables(typeof(AiChatMessage));
+        var sessions = Sessions();
+        var longAnswer = string.Concat(Enumerable.Repeat("历史问题与回复", 300));
+        db.Insertable(Enumerable.Range(1, 24).Select(index => new AiChatMessage
+        {
+            SessionId = "session", Role = index % 2 == 0 ? "ASSISTANT" : "user", Content = longAnswer,
+            MetadataJson = index % 2 == 0 ? "{\"model_id\":\"fixture-model\",\"model\":\"Fixture\"}" : null
+        }).ToList()).ExecuteCommand();
+        var first = (await sessions.GetAsync(user, "session", default))!;
+        var after = first.Messages[^1].Id;
+        db.Insertable(new AiChatMessage { SessionId = "session", Role = "user", Content = "继续" }).ExecuteCommand();
+
+        var full = (await sessions.GetAsync(user, "session", default))!;
+        var incremental = (await sessions.GetAsync(user, "session", default, after))!;
+        Assert.Equal(after, incremental.MessagesAfterId);
+        Assert.Equal(full.MessageCount, incremental.MessageCount);
+        Assert.Equal("继续", Assert.Single(incremental.Messages).Content);
+        Assert.Equal(full.Messages[^1].Id, incremental.Messages[0].Id);
+        Assert.Empty((await sessions.GetAsync(user, "session", default, full.Messages[^1].Id))!.Messages);
+        Assert.Null(await sessions.GetAsync(new AuthenticatedUser("other", "other"), "session", default, after));
+        Assert.True(JsonSerializer.SerializeToUtf8Bytes(incremental).Length < JsonSerializer.SerializeToUtf8Bytes(full).Length / 20);
+
+        var summary = Assert.Single(await sessions.ListAsync(user, 50, default));
+        Assert.Equal(full.MessageCount, summary.MessageCount);
+        Assert.Equal("继续", summary.LastMessage);
+        Assert.Equal("fixture-model", summary.ModelId);
+        Assert.Equal("Fixture", summary.Model);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -266,6 +298,7 @@ public sealed partial class ChatCommandTests : IDisposable
         await recovered.ReplayAsync((value, _) => { events.Add(value); return Task.CompletedTask; }, default);
         Assert.Equal("partial", events[0].Content);
         Assert.Equal("error", events[1].Type);
+        Assert.Equal(true, events[1].Metadata["outcome_unknown"]);
         Assert.False(recovered.IsOwner);
         first.Dispose();
     }

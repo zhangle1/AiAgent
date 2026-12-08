@@ -31,11 +31,11 @@ public sealed class ChatSessionAppService : IDynamicApiController
     }
 
     [HttpGet("{sessionId}")]
-    public Task<ActionResult<ChatSessionDetailDto>> Get(string sessionId, CancellationToken cancellationToken)
+    public Task<ActionResult<ChatSessionDetailDto>> Get(string sessionId, CancellationToken cancellationToken, [FromQuery(Name = "after_message_id")] long? afterMessageId = null)
         => new WebRequestAuthentication(_httpContextAccessor.HttpContext!, cancellationToken)
             .ReadAsync<ChatSessionDetailDto>(_authService, async (user, token) =>
             {
-                var detail = await _sessions.GetAsync(user, sessionId, token);
+                var detail = await _sessions.GetAsync(user, sessionId, token, afterMessageId);
                 if (detail == null) return new NotFoundObjectResult(new { message = "会话不存在。" });
                 return detail;
             });

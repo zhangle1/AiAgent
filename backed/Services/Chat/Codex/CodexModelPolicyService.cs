@@ -44,6 +44,11 @@ public interface ICodexModelPolicyService
 {
     CodexModelPolicyDto GetPolicy();
     CodexResolvedModel ResolveModel(string? requestedModelId, string? requestedReasoningEffort);
+    CodexResolvedModel ResolveCanvasPreset(string? savedModelId, out bool usedDefault)
+    {
+        usedDefault = false;
+        return ResolveModel(savedModelId, null);
+    }
     CodexModelPolicyDto UpdatePolicy(AuthenticatedUser administrator, CodexModelPolicyUpdateRequest request);
 }
 
@@ -77,9 +82,25 @@ public sealed class CodexModelPolicyService : ICodexModelPolicyService
 
     public CodexModelPolicyDto GetPolicy() => ToDto(LoadPolicySafely());
 
-    public CodexResolvedModel ResolveModel(string? requestedModelId, string? requestedReasoningEffort)
+    public CodexResolvedModel ResolveModel(string? requestedModelId, string? requestedReasoningEffort) =>
+        ResolveModel(LoadPolicySafely(), requestedModelId, requestedReasoningEffort);
+
+    public CodexResolvedModel ResolveCanvasPreset(string? savedModelId, out bool usedDefault)
     {
         var policy = LoadPolicySafely();
+        usedDefault = false;
+        try { return ResolveModel(policy, savedModelId, null); }
+        catch (InvalidOperationException) when (!string.IsNullOrWhiteSpace(savedModelId) &&
+            !string.Equals(savedModelId.Trim(), policy.DefaultModelId, StringComparison.Ordinal))
+        {
+            var fallback = ResolveModel(policy, null, null);
+            usedDefault = true;
+            return fallback;
+        }
+    }
+
+    private static CodexResolvedModel ResolveModel(StoredPolicy policy, string? requestedModelId, string? requestedReasoningEffort)
+    {
         var requested = string.IsNullOrWhiteSpace(requestedModelId) ? policy.DefaultModelId : requestedModelId.Trim();
         if (!policy.AllowedModelIds.Contains(requested, StringComparer.Ordinal))
             throw new InvalidOperationException("The requested Codex model is not enabled by the administrator.");

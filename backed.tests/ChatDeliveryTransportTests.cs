@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using System.Reflection;
 using System.Text;
+using System.Threading.Channels;
 using AiAgent.Backend.Tests.Chat;
 using AiAgent.Backend.Services.Parsing;
 using Microsoft.Extensions.Configuration;
@@ -25,6 +26,95 @@ namespace AiAgent.Backend.Tests;
 
 public sealed partial class ChatCommandTests
 {
+    [Fact]
+    public async Task IdleHeartbeatIsDeliveredInOrderWithoutChangingProviderEvents()
+    {
+        var channel = Channel.CreateUnbounded<AgentStreamEvent>();
+        var emitted = new List<string>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        channel.Writer.TryWrite(new() { Type = "delivery_accepted" });
+        await ChatDeliveryWorker.ObserveWithHeartbeatAsync(channel.Reader, (value, _) =>
+        {
+            emitted.Add(value.Type);
+            if (value.Type == "heartbeat")
+            {
+                channel.Writer.TryWrite(new() { Type = "completed" });
+                channel.Writer.TryComplete();
+            }
+            return Task.CompletedTask;
+        }, TimeSpan.FromMilliseconds(20), timeout.Token);
+        Assert.Equal(["delivery_accepted", "heartbeat", "completed"], emitted);
+    }
+
+    [Fact]
+    public void StreamJsonWritesChineseContentAsUtf8AndRoundTripsMarkup()
+    {
+        var value = new AgentStreamEvent { Type = "content", Content = string.Concat(Enumerable.Repeat("数据库回复<test>", 100)) };
+        var original = JsonSerializer.SerializeToUtf8Bytes(value, new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+        });
+        var wire = JsonSerializer.SerializeToUtf8Bytes(value, ChatStreamWire.Json);
+        Assert.True(wire.Length < original.Length * 0.72);
+        Assert.Equal(value.Content, JsonSerializer.Deserialize<AgentStreamEvent>(wire, ChatStreamWire.Json)!.Content);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedDeliveryReleasesTheSessionBeforePublishingErrorAndAllowsTheNextTurn(bool hosted)
+    {
+        db.CodeFirst.InitTables(typeof(AiUser), typeof(AiChatDelivery));
+        db.Insertable(new AiUser { Id = user.Id, Username = user.Username }).ExecuteCommand();
+        object? Invoke(MethodInfo method, object?[]? args)
+        {
+            if (method.Name == "RecordUserMessageAsync" && ((ChatCompleteRequest)args![1]!).CommandId == "failed")
+                return Task.FromException(new InvalidOperationException("private preparation failure"));
+            if (method.ReturnType == typeof(Task<string>)) return Task.FromResult("");
+            return method.ReturnType == typeof(Task) ? Task.CompletedTask : null;
+        }
+        var engine = new ChatEngine();
+        var sessions = Stub<IChatSessionService>(Invoke);
+        var deliveries = new ChatDeliveryService(db, sessions);
+        using var services = TransportServices(engine, Invoke, sessions, deliveries: deliveries, hosted: hosted);
+        var dispatcher = services.GetRequiredService<IChatDispatcher>();
+        var worker = services.GetService<ChatDeliveryWorker>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        if (worker != null) await worker.StartAsync(timeout.Token);
+        try
+        {
+            async Task<List<AgentStreamEvent>> Run(string id, bool recover = false, Action? onError = null)
+            {
+                var request = Request(id);
+                request.Agent = "codex";
+                request.DeliveryIntent = "queue";
+                request.RecoverOnly = recover;
+                if (recover) request.Message = "";
+                var events = new List<AgentStreamEvent>();
+                await dispatcher.DispatchStreamAsync(user, request, ChatDebugTrace.Create(request), (value, _) =>
+                {
+                    events.Add(value);
+                    if (value.Type == "error") onError?.Invoke();
+                    return Task.CompletedTask;
+                }, _ => Task.FromResult(user), timeout.Token);
+                return events;
+            }
+
+            Assert.Equal("completed", (await Run("first"))[^1].Type);
+            var statusAtError = "";
+            var failure = (await Run("failed", onError: () =>
+                statusAtError = db.Queryable<AiChatDelivery>().Single(row => row.CommandId == "failed").Status))[^1];
+            Assert.Equal("error", failure.Type);
+            Assert.Equal("failed", statusAtError);
+            Assert.Contains("codex_turn_preparation", failure.Content);
+            Assert.DoesNotContain("private preparation failure", failure.Content);
+            Assert.Equal(failure.Content, (await Run("failed", recover: true))[^1].Content);
+            Assert.Equal("completed", (await Run("follow-up"))[^1].Type);
+            Assert.Equal(2, engine.Calls);
+        }
+        finally { if (worker != null) await worker.StopAsync(timeout.Token); }
+    }
+
     [Fact]
     public async Task CodexEnvironmentCheckRequiresAnAuthenticatedSession()
     {

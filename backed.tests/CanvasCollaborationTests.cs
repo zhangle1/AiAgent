@@ -2100,6 +2100,41 @@ public sealed partial class CanvasCollaborationTests : IDisposable
     }
 
     [Fact]
+    public async Task LeadWithDisabledSavedModelRunsWithCurrentDefaultAndOrdinaryChatStillRejectsIt()
+    {
+        using var root = new CanvasTestDirectory("canvas-lead-model-policy-");
+        db.CodeFirst.InitTables<AiAgent.Backend.Entities.Settings.AiSettingSnapshot>();
+        var project = RegisterRepositoryProject(root.Path);
+        var lead = AddNode("LeadWithSavedModel");
+        db.Updateable<AiChatSession>().SetColumns(session => session.CodeProjectId == project)
+            .Where(session => session.Id == lead.SessionId).ExecuteCommand();
+        canvas.UpdateNode(owner, canvasId, lead.Id, new() { Agent = "codex", ModelId = "retired-codex-model" });
+        var run = collaboration.Approve(owner, canvasId, ApproveRequest(lead) with { Scope = "lead" });
+        var sessionId = Assert.Single(run.Tasks).SessionId;
+        using var worker = Worker();
+        await AdvanceUntil(worker, () => chat.Pending.ContainsKey(sessionId));
+        var request = chat.Pending[sessionId].Request;
+        Assert.Equal("retired-codex-model", request.CodexModelId);
+        var policy = new CodexModelPolicyService(db);
+        Assert.Throws<InvalidOperationException>(() => policy.ResolveModel(request.CodexModelId, null));
+        configuration["Codex:Command"] = WriteCodexAppServerFixture(root.Path);
+        File.WriteAllText(Path.Combine(root.Path, "release.mark"), "");
+        using var codex = new CodexChatService(db, configuration, policy, null!);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var reply = await codex.CompleteAsync(request, null, timeout.Token);
+        Assert.Equal(policy.GetPolicy().DefaultModelId, reply.ModelId);
+        Assert.Equal("fixture response", reply.Content);
+        var unbound = new ChatCompleteRequest
+        {
+            Agent = "codex", Message = "Unbound task", RuntimeUserId = owner.Id, SessionId = sessionId,
+            CodeProjectId = project, CodexModelId = "retired-codex-model",
+            CommandId = ChatCommandStore.CanvasCollaborationCommandPrefix + Guid.NewGuid().ToString("N"),
+        };
+        var denied = await Assert.ThrowsAsync<CodexDiagnosticException>(() => codex.CompleteAsync(unbound, null, timeout.Token));
+        Assert.Equal("codex_access_denied", denied.Code);
+    }
+
+    [Fact]
     public async Task LeadDispatchUsesItsOwnQueueWhenTheChosenSessionHasHeldMessages()
     {
         var lead = AddNode("HeldLead");

@@ -22,6 +22,8 @@ public class ChatSessionSummaryDto
 
 public sealed class ChatSessionDetailDto : ChatSessionSummaryDto
 {
+    [JsonPropertyName("messages_after_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? MessagesAfterId { get; set; }
     [JsonPropertyName("preferences")] public Dictionary<string, object?> Preferences { get; set; } = [];
     [JsonPropertyName("messages")] public List<ChatSessionMessageDto> Messages { get; set; } = [];
 }

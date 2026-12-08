@@ -32,7 +32,9 @@ internal sealed class ChatDispatcher(ChatTurnExecutor turns, IChatSessionService
     {
         request.RuntimeUserId = user.Id;
         request.RuntimeUsername = user.Username;
+        var heartbeat = request.TransportHeartbeat;
         request = deliveries?.Restore(user, request) ?? request;
+        request.TransportHeartbeat = heartbeat;
         sessions.PrepareCommandSession(user, request);
         if (worker is not null && request.Goal is null && !request.RecoverOnly && request.DeliveryIntent is not null)
             return worker.SubmitAndObserveAsync(user, request, trace, send, connection);

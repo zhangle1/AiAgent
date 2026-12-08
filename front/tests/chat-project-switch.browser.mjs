@@ -54,7 +54,7 @@ await page.route("**/api/**", async route => {
 
 function message(role, content) { history.push({ id: ++sequence, role, content }); }
 function emit(socket, type, content) { socket.send(JSON.stringify({ type, content })); }
-await page.routeWebSocket("**/api/v1/chat/ws", socket => socket.onMessage(raw => {
+await page.routeWebSocket("**/api/v1/chat/ws*", socket => socket.onMessage(raw => {
   const request = JSON.parse(String(raw)); sent.push(request);
   sockets.set(request.command_id, { request, socket });
   if (request.recover_only) { emit(socket, "delivery_held", "消息已保留，请明确恢复。"); return; }

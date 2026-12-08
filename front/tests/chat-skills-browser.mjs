@@ -27,7 +27,7 @@ await page.route('**/api/**',async route=>{
  else if(path.includes('image-ocr'))body={};
  await route.fulfill({json:body});
 });
-await page.routeWebSocket('**/api/v1/chat/ws',ws=>ws.onMessage(message=>{
+await page.routeWebSocket('**/api/v1/chat/ws*',ws=>ws.onMessage(message=>{
  sent.push(JSON.parse(String(message)));
  ws.send(JSON.stringify({type:'content',content:'这是合成测试响应'}));
  ws.send(JSON.stringify({type:'completed'}));

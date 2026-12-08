@@ -5,7 +5,6 @@ using AiAgent.Backend.Services.Auth;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace AiAgent.Backend.Services.Chat;
 
@@ -14,11 +13,6 @@ namespace AiAgent.Backend.Services.Chat;
 /// </summary>
 public sealed class ChatWebSocketHandler
 {
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-    };
-
     private readonly IAuthService _authService;
     private readonly IChatDispatcher _dispatcher;
 
@@ -57,8 +51,9 @@ public sealed class ChatWebSocketHandler
         {
             var requestText = await ReceiveTextAsync(socket, cancellationToken);
             clientCloseMonitor = MonitorClientCloseAsync(socket, cancellationSource, cancellationToken);
-            request = JsonSerializer.Deserialize<ChatCompleteRequest>(requestText, JsonOptions)
+            request = JsonSerializer.Deserialize<ChatCompleteRequest>(requestText, ChatStreamWire.Json)
                 ?? throw new InvalidOperationException("Invalid chat request.");
+            request.TransportHeartbeat = context.Request.Query["heartbeat"] == "1";
             trace = ChatDebugTrace.Create(request);
             await SendTraceAsync(socket, trace?.Complete("backend_received"), cancellationToken);
             await SendTraceAsync(socket, trace?.Start("auth_session_context"), cancellationToken);
@@ -151,8 +146,7 @@ public sealed class ChatWebSocketHandler
             return;
         }
 
-        var json = JsonSerializer.Serialize(streamEvent, JsonOptions);
-        var bytes = Encoding.UTF8.GetBytes(json);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(streamEvent, ChatStreamWire.Json);
         await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, cancellationToken);
     }
 

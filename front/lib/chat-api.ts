@@ -6,11 +6,18 @@ const CHAT_RUNTIME_STORAGE_KEY = "aiagent:chat-runtime-id";
 export const CHAT_STREAM_CONNECT_TIMEOUT_MS = 15_000;
 export const CHAT_STREAM_QUIET_AFTER_MS = 45_000;
 export const CHAT_STREAM_IDLE_TIMEOUT_MS = 360_000;
+const CHAT_STREAM_HEARTBEAT_TIMEOUT_MS = 55_000;
 
 function chatStreamError(message: string): Error {
   const error = new Error(message);
   error.name = "ChatStreamError";
   return error;
+}
+
+function idleStreamError(heartbeat: boolean) {
+  const message = heartbeat ? "聊天连接已超时，正在等待确认原命令的执行结果。"
+    : "连接已连续 6 分钟没有收到服务端事件，请重新连接以确认任务状态。";
+  return Object.assign(chatStreamError(message), { code: "chat_stream_idle_timeout" });
 }
 
 function directWebSocket(path: string): string {
@@ -215,7 +222,7 @@ export async function getChatUploadText(attachmentId: string, adminUserId?: stri
 }
 
 export type ChatStreamEvent = {
-  type: "delivery_accepted" | "delivery_queued" | "delivery_started" | "delivery_held" | "delivery_steered" | "goal_updated" | "debug_trace" | "session_ready" | "provider_waiting" | "provider_request_started" | "label" | "loop" | "thinking" | "content" | "tool" | "tool_request" | "tool_result" | "sources" | "done" | "completed" | "cancelled" | "error";
+  type: "heartbeat" | "delivery_accepted" | "delivery_queued" | "delivery_started" | "delivery_held" | "delivery_steered" | "goal_updated" | "debug_trace" | "session_ready" | "provider_waiting" | "provider_request_started" | "label" | "loop" | "thinking" | "content" | "tool" | "tool_request" | "tool_result" | "sources" | "done" | "completed" | "cancelled" | "error";
   debug_trace?: ChatDebugTraceEvent | null;
   label?: string | null;
   content?: string;
@@ -263,13 +270,15 @@ async function streamCompleteChatWs(
     throw new Error("WebSocket is not available.");
   }
 
-  const socket = new WebSocket(directWebSocket("/api/v1/chat/ws"));
+  const query = payload.delivery_intent && !payload.recover_only ? "?heartbeat=1" : "";
+  const socket = new WebSocket(directWebSocket(`/api/v1/chat/ws${query}`));
   let settled = false;
   let opened = false;
   let completed = false;
   let connectTimer: number | null = null;
   let legacyDoneTimer: number | null = null;
   let idleTimer: number | null = null;
+  let heartbeat = false;
 
   return await new Promise<void>((resolve, reject) => {
     const cleanup = () => {
@@ -314,8 +323,8 @@ async function streamCompleteChatWs(
       if (idleTimer !== null) window.clearTimeout(idleTimer);
       idleTimer = window.setTimeout(() => {
         idleTimer = null;
-        fail(chatStreamError("连接已连续 6 分钟没有收到服务端事件，请重新连接以确认任务状态。"));
-      }, CHAT_STREAM_IDLE_TIMEOUT_MS);
+        fail(idleStreamError(heartbeat));
+      }, heartbeat ? CHAT_STREAM_HEARTBEAT_TIMEOUT_MS : CHAT_STREAM_IDLE_TIMEOUT_MS);
     };
 
     const abort = () => {
@@ -351,8 +360,9 @@ async function streamCompleteChatWs(
 
     socket.onmessage = (message) => {
       try {
-        armIdleTimeout();
         const event = JSON.parse(String(message.data)) as ChatStreamEvent;
+        if (event.type === "heartbeat") heartbeat = true;
+        armIdleTimeout();
         if (event.type === "error") {
           try {
             onEvent(event);
@@ -428,15 +438,18 @@ async function readSseEvents(
   let buffer = "";
   let completed = false;
   let sawDone = false;
+  let heartbeat = false;
   const handleEvent = (event: ChatStreamEvent) => {
+    if (event.type === "heartbeat") heartbeat = true;
     onEvent(event);
+    if (event.type === "error") throw chatStreamError(event.content || "Chat SSE returned an error.");
     if (event.type === "completed" || event.type === "cancelled" || event.type === "delivery_held" || event.type === "delivery_steered") completed = true;
     if (event.type === "done") sawDone = true;
   };
 
   try {
     while (true) {
-      const { value, done } = await readSseChunk(reader);
+      const { value, done } = await readSseChunk(reader, heartbeat);
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const frames = buffer.split("\n\n");
@@ -460,9 +473,10 @@ async function readSseEvents(
 
 async function openSseResponse(payload: ChatCompleteRequest, controller: AbortController): Promise<Response> {
   let connectTimer: number | null = null;
+  const query = payload.delivery_intent && !payload.recover_only ? "?heartbeat=1" : "";
   try {
     return await Promise.race([
-      fetch("/api/v1/chat/complete/stream", {
+      fetch(`/api/v1/chat/complete/stream${query}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -470,8 +484,8 @@ async function openSseResponse(payload: ChatCompleteRequest, controller: AbortCo
       }),
       new Promise<never>((_, reject) => {
         connectTimer = window.setTimeout(() => {
-          controller.abort();
           reject(chatStreamError("连接聊天服务超时，本次执行尚未开始。请稍后重试。"));
+          controller.abort();
         }, CHAT_STREAM_CONNECT_TIMEOUT_MS);
       }),
     ]);
@@ -480,16 +494,16 @@ async function openSseResponse(payload: ChatCompleteRequest, controller: AbortCo
   }
 }
 
-async function readSseChunk(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<ReadableStreamReadResult<Uint8Array>> {
+async function readSseChunk(reader: ReadableStreamDefaultReader<Uint8Array>, heartbeat: boolean): Promise<ReadableStreamReadResult<Uint8Array>> {
   let idleTimer: number | null = null;
   try {
     return await Promise.race([
       reader.read(),
       new Promise<never>((_, reject) => {
         idleTimer = window.setTimeout(() => {
-          void reader.cancel("chat_stream_idle_timeout");
-          reject(chatStreamError("连接已连续 6 分钟没有收到服务端事件，请重新连接以确认任务状态。"));
-        }, CHAT_STREAM_IDLE_TIMEOUT_MS);
+          reject(idleStreamError(heartbeat));
+          void reader.cancel("chat_stream_idle_timeout").catch(() => {});
+        }, heartbeat ? CHAT_STREAM_HEARTBEAT_TIMEOUT_MS : CHAT_STREAM_IDLE_TIMEOUT_MS);
       }),
     ]);
   } finally {

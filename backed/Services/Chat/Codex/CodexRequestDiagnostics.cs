@@ -168,8 +168,8 @@ public sealed class CodexDiagnosticException : InvalidOperationException
 
     internal static string EnsureId(ChatCompleteRequest request) => request.CodexDiagnosticId ??= Guid.NewGuid().ToString("N");
 
-    public static CodexDiagnosticException ForRequest(Exception error, ChatCompleteRequest request) =>
-        error as CodexDiagnosticException ?? Create(error, EnsureId(request), "codex_request_context");
+    public static CodexDiagnosticException ForRequest(Exception error, ChatCompleteRequest request, string stage = "codex_request_context") =>
+        error as CodexDiagnosticException ?? Create(error, EnsureId(request), stage);
 
     internal static CodexDiagnosticException Cli(string id, string code) => new(id, "codex_cli_exit", code);
 

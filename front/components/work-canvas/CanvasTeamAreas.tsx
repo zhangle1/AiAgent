@@ -2,18 +2,21 @@ import { useRef, useState } from "react";
 import { ChevronRight, FileText, Folder, Plus, Search, Users } from "lucide-react";
 import { MarkdownDocumentPreview } from "@/components/MarkdownDocumentPreview";
 import { collaborationAgentLabel, collaborationTaskExecuting, collaborationTaskLabel } from "@/components/work-canvas/CanvasCollaboration";
+import { CanvasDeliverableList } from "@/components/work-canvas/CanvasTaskDeliverables";
+import { CanvasCollaborationWriteArtifact } from "@/components/work-canvas/CanvasCollaborationWriteArtifact";
 import { appendCanvasAreaNote } from "@/lib/work-canvas-api";
 import type { CanvasAreaNote, CollaborationRun, CollaborationTask } from "@/lib/work-canvas-types";
 
 const defaultFile = "notes.md";
 
-export function CanvasTeamAreas({ canvasId, run, lead, selectedNode, onLead, onReviewLead, onTask, onChange }: {
-  canvasId: string; run: CollaborationRun; lead?: CollaborationTask; selectedNode: string | null;
-  onLead: () => void; onReviewLead: () => void; onTask: (task: CollaborationTask) => void; onChange: (run: CollaborationRun) => void;
+export function CanvasTeamAreas({ canvasId, run, previousTeam, lead, selectedNode, onLead, onReviewLead, onTask, onChange }: {
+  canvasId: string; run: CollaborationRun; previousTeam?: CollaborationRun; lead?: CollaborationTask; selectedNode: string | null;
+  onLead: () => void; onReviewLead: () => void; onTask: (task: CollaborationTask, source: CollaborationRun) => void; onChange: (run: CollaborationRun) => void;
 }) {
   const [seen, setSeen] = useState<Set<string>>(new Set());
+  const areaRun = run.scope === "lead" ? previousTeam : run;
   const areas = new Map<string | null, CollaborationTask[]>();
-  for (const task of run.scope === "lead" ? [] : run.tasks) {
+  for (const task of areaRun?.tasks ?? []) {
     const name = task.area ?? null;
     const tasks = areas.get(name) ?? [];
     tasks.push(task);
@@ -39,12 +42,15 @@ export function CanvasTeamAreas({ canvasId, run, lead, selectedNode, onLead, onR
         </div>}
       </div>}
 
-      {areas.size > 0 && <div className="grid items-start gap-4" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 300px), 1fr))" }}>
+      {areaRun && areaRun.id !== run.id && <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 px-1">
+        <h2 className="text-sm font-semibold text-slate-900">上次协作区域</h2><p className="break-words text-xs text-slate-600">{areaRun.goal}</p>
+      </div>}
+      {areaRun && areas.size > 0 && <div className="grid items-start gap-4" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 300px), 1fr))" }}>
         {Array.from(areas, ([area, tasks]) => {
           const label = area ?? "未分区任务";
           const running = tasks.filter(collaborationTaskExecuting).length;
           const pending = tasks.filter(task => task.status === "pending").length;
-          const notes = (run.area_notes ?? []).filter(note => note.area === area);
+          const notes = (areaRun.area_notes ?? []).filter(note => note.area === area);
           return <section key={area ?? ""} aria-label={label} className="min-w-0 overflow-hidden rounded-xl border border-slate-300 bg-white shadow-sm">
             <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-100 px-3 py-2.5">
               <h2 className="flex min-w-0 items-center gap-2 break-words text-sm font-semibold text-slate-900">
@@ -58,11 +64,14 @@ export function CanvasTeamAreas({ canvasId, run, lead, selectedNode, onLead, onR
                 const isRunning = collaborationTaskExecuting(task);
                 const finished = task.status !== "pending" && !isRunning;
                 const unread = finished && !seen.has(key) && selectedNode !== task.node_id;
-                const files = new Set(notes.filter(note => note.source_node_id === task.node_id).map(note => note.file ?? defaultFile)).size;
-                return <li key={task.node_id}>
+                const taskNotes = notes.filter(note => note.source_node_id === task.node_id);
+                const files = new Set(taskNotes.map(note => note.file ?? defaultFile)).size;
+                const separateReports = !taskNotes.some(note => note.is_deliverable && note.source_attempt === task.attempt) ? task.deliverables : null;
+                const diff = task.write_artifact;
+                return <li key={task.node_id} className="min-w-0">
                   <button type="button" aria-pressed={selectedNode === task.node_id} onClick={() => {
                     if (finished) setSeen(current => new Set(current).add(key));
-                    onTask(task);
+                    onTask(task, areaRun);
                   }} className="block w-full rounded-lg border border-slate-200 px-2.5 py-2 text-left hover:border-blue-300 aria-pressed:border-blue-500 aria-pressed:bg-blue-50">
                     <span className="flex items-center gap-1.5 text-[11px] font-medium text-slate-600">
                       <span aria-hidden="true" className={"h-2 w-2 shrink-0 rounded-full " + (isRunning
@@ -73,10 +82,17 @@ export function CanvasTeamAreas({ canvasId, run, lead, selectedNode, onLead, onR
                     <strong className="my-1 block break-words text-sm text-slate-900">{task.title}</strong>
                     <span className="block text-xs text-slate-600">{collaborationAgentLabel(task.agent)}{files > 0 && " · " + files + " 个文件"}</span>
                   </button>
+                  {(Boolean(separateReports?.length) || Boolean(diff?.files.length)) && <div className="space-y-1 rounded-b-lg border-x border-b border-slate-200 px-2.5 py-2 text-xs text-slate-700">
+                    <p className="font-medium text-slate-800">Agent 产出</p>
+                    <CanvasDeliverableList source={{ canvasId, runId: areaRun.id, nodeId: task.node_id, attempt: task.attempt }}
+                      deliverables={separateReports} />
+                    {diff && diff.files.length > 0 && <CanvasCollaborationWriteArtifact key={diff.snapshot_sha256}
+                      canvasId={canvasId} runId={areaRun.id} nodeId={task.node_id} artifact={diff} accepted={areaRun.status === "accepted"} />}
+                  </div>}
                 </li>;
               })}
             </ul>
-            {area != null && <AreaFiles canvasId={canvasId} run={run} area={area} tasks={tasks} notes={notes} onChange={onChange} />}
+            {area != null && <AreaFiles canvasId={canvasId} run={areaRun} area={area} tasks={tasks} notes={notes} onChange={onChange} />}
           </section>;
         })}
       </div>}
@@ -136,7 +152,7 @@ function AreaFiles({ canvasId, run, area, tasks, notes, onChange }: {
 
   return <div className="space-y-2 border-t border-slate-200 p-3 text-xs text-slate-700">
     <div className="flex items-center justify-between gap-2">
-      <span className="font-medium">任务文件 · {files.size}</span>
+      <span className="font-medium">产出与资料 · {files.size}</span>
       {canAppend && <button type="button" aria-expanded={open} onClick={() => {
         if (!open) setTargetTask(taskFilter === "shared" ? "" : taskFilter);
         setOpen(value => !value);
@@ -162,6 +178,7 @@ function AreaFiles({ canvasId, run, area, tasks, notes, onChange }: {
       <summary className="cursor-pointer break-words px-2 py-1.5">
         <FileText aria-hidden="true" size={13} className="mx-1 inline-block text-blue-600" />{name}
         <span className="ml-2 text-slate-500">{taskTitles.get(task) ?? "区域公共文件"}</span>
+        {entries.some(note => note.is_deliverable) && <span className="ml-2 rounded bg-indigo-50 px-1 text-indigo-700">Agent 交付</span>}
       </summary>
       <ol className="max-h-64 space-y-2 overflow-auto border-t border-slate-200 px-2 py-2">
         {entries.map(note => <li key={note.id} className="border-b border-slate-100 pb-2 last:border-0 last:pb-0">

@@ -3,10 +3,10 @@ using AiAgent.Backend.Dtos.Chat;
 using AiAgent.Backend.Services.Chat.Agentic;
 using AiAgent.Backend.Services.Auth;
 using Furion.DynamicApiController;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace AiAgent.Backend.Services.Chat;
 
@@ -15,11 +15,6 @@ namespace AiAgent.Backend.Services.Chat;
 [Route("api/v1/chat")]
 public sealed class ChatAppService : IDynamicApiController
 {
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-    };
-
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly IAuthService _authService;
     private readonly IChatDispatcher _dispatcher;
@@ -63,8 +58,10 @@ public sealed class ChatAppService : IDynamicApiController
         if (connection.Disconnected) return;
         var response = context.Response;
         response.ContentType = "text/event-stream; charset=utf-8";
-        response.Headers["Cache-Control"] = "no-cache";
-        response.Headers["Connection"] = "keep-alive";
+        response.Headers["Cache-Control"] = "no-cache, no-transform";
+        response.Headers["X-Accel-Buffering"] = "no";
+        context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
+        request.TransportHeartbeat = context.Request.Query["heartbeat"] == "1";
         var trace = ChatDebugTrace.Create(request);
         try
         {
@@ -217,10 +214,8 @@ public sealed class ChatAppService : IDynamicApiController
 
     private static async Task WriteSseAsync(HttpResponse response, AgentStreamEvent streamEvent, CancellationToken cancellationToken)
     {
-        var json = JsonSerializer.Serialize(streamEvent, JsonOptions);
-        await response.WriteAsync($"event: {streamEvent.Type}\n", cancellationToken);
-        await response.WriteAsync($"data: {json}\n\n", cancellationToken);
-        await response.Body.FlushAsync(cancellationToken);
+        var json = JsonSerializer.Serialize(streamEvent, ChatStreamWire.Json);
+        await response.WriteAsync($"event: {streamEvent.Type}\ndata: {json}\n\n", cancellationToken);
     }
 
     private static Task WriteTraceAsync(HttpResponse response, AgentStreamEvent? streamEvent, CancellationToken cancellationToken)

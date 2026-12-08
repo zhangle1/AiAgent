@@ -203,7 +203,12 @@ public sealed class ChatCommandStore(ISqlSugarClient database)
                 if (events.Count > 0) continue;
                 if (current == null || current.Status != "running" || current.InstanceId != InstanceId)
                 {
-                    await emit(new AgentStreamEvent { Type = "error", Content = "运行已中断或结果待确认，已停止自动重放。请检查已有结果后发起新操作。" }, token);
+                    await emit(new AgentStreamEvent
+                    {
+                        Type = "error",
+                        Content = "运行已中断或结果待确认。请核对已有结果后发起新操作。",
+                        Metadata = { ["outcome_unknown"] = true }
+                    }, token);
                     return;
                 }
                 if (changed is null) await Task.Delay(250, token);

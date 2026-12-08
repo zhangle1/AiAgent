@@ -7,7 +7,7 @@ import { cancelChatCommand, CHAT_STREAM_QUIET_AFTER_MS, getChatRuntimeId, heartb
 
 export type ChatStreamStatus = "streaming" | "done" | "stopped" | "error";
 export type ChatStreamHealth = "connecting" | "active" | "quiet";
-export type ChatStreamTerminalReason = "completed" | "legacy_done" | "user_stopped" | "idle_timeout" | "transport_error";
+export type ChatStreamTerminalReason = "completed" | "legacy_done" | "user_stopped" | "idle_timeout" | "transport_error" | "server_error" | "result_unknown";
 export type ChatStreamRecord = {
   id: string;
   sessionId: string;
@@ -20,6 +20,7 @@ export type ChatStreamRecord = {
   lastEventAt: number;
   observedAt: number;
   health: ChatStreamHealth;
+  connectionHeartbeat?: boolean;
   lastEventType?: ChatStreamEvent["type"];
   terminalReason?: ChatStreamTerminalReason;
   errorMessage?: string;
@@ -44,6 +45,12 @@ type ChatStreamContextValue = {
 export type ObservedChatDelivery = Pick<ChatDelivery, "command_id" | "session_id" | "agent">;
 
 const ChatStreamContext = createContext<ChatStreamContextValue | null>(null);
+
+export function getChatRetryAction(stream: ChatStreamRecord) {
+  if (stream.status !== "error" || stream.goalMode || stream.terminalReason === "result_unknown") return null;
+  if (stream.terminalReason === "server_error") return stream.serverRejected ? "rerun" : null;
+  return "recover";
+}
 
 function createStreamId() {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
@@ -125,14 +132,23 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
     let firstThinking = true;
     let pendingEvents: ChatStreamEvent[] = [];
     let receivedAt = startedAt;
+    let receivedHeartbeat = false;
     const mark = (stage: string) => {
       if (browserTrace) pendingEvents.push({ type: "debug_trace", debug_trace: {
         ...browserTrace, stage: `browser_${stage}`, elapsed_ms: Math.round(performance.now() - traceStart), duration_ms: null,
       } });
     };
     void streamCompleteChat(streamRequest, (event) => {
+      if (event.type === "heartbeat") {
+        if (!receivedHeartbeat) {
+          receivedHeartbeat = true;
+          update(streamId, current => ({ ...current, connectionHeartbeat: true }));
+        }
+        return;
+      }
+      if (event.type === "error" && request.command_id) removeRecoveryPointer(request.command_id);
       if (event.type === "session_ready") {
-        window.dispatchEvent(new Event("aiagent:sessions-updated"));
+        window.dispatchEvent(new Event("aiagent:chat-session-messages-updated"));
         if (request.recover_only) window.dispatchEvent(new CustomEvent("aiagent:chat-history-ready", { detail: { sessionId } }));
       }
       receivedAt = Date.now();
@@ -158,12 +174,14 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
               case "error": failure = item; break;
             }
           }
+          const outcomeUnknown = failure?.metadata?.outcome_unknown === true;
           return {
             ...current, deliveryState, health: "active", lastEventAt: receivedAt, observedAt: receivedAt,
             lastEventType: batch[batch.length - 1].type,
             events: current.events.concat(batch),
             ...(failure ? {
-              status: "error" as const, serverRejected: !request.recover_only, terminalReason: "transport_error" as const,
+              status: "error" as const, serverRejected: !outcomeUnknown && !request.recover_only,
+              terminalReason: outcomeUnknown ? "result_unknown" as const : "server_error" as const,
               errorMessage: failure.content || "Chat stream failed.",
             } : {}),
           };
@@ -185,26 +203,26 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
         observedAt: Date.now(),
         terminalReason: current.lastEventType === "cancelled" ? "user_stopped" : current.status === "error" ? current.terminalReason : current.events.some((event) => event.type === "completed") ? "completed" : "legacy_done",
         unread: true,
-        retryAt: current.status === "error" && !request.goal && !request.command_id ? Date.now() + 20_000 : undefined,
+        retryAt: undefined,
       }));
       flushUpdates();
       const completed = streamsRef.current[streamId];
       if (completed?.status === "stopped") {
         removeRecoveryPointer(request.command_id ?? streamId);
-        window.dispatchEvent(new Event("aiagent:sessions-updated"));
+        window.dispatchEvent(new Event("aiagent:chat-session-messages-updated"));
         window.dispatchEvent(new Event("aiagent:chat-queue-updated"));
         return;
       }
       if (completed?.deliveryState === "held" || completed?.deliveryState === "steered") {
         if (completed.deliveryState === "steered") removeRecoveryPointer(request.command_id ?? streamId);
-        window.dispatchEvent(new Event("aiagent:sessions-updated"));
+        window.dispatchEvent(new Event("aiagent:chat-session-messages-updated"));
         window.dispatchEvent(new Event("aiagent:chat-queue-updated"));
         return;
       }
       if (completed?.status === "done") removeRecoveryPointer(request.command_id ?? streamId);
       if (completed?.status === "error") {
         window.dispatchEvent(new CustomEvent("aiagent:chat-stream-failed", { detail: { sessionId, streamId, projectId: request.code_project_id, stopped: false, error: completed.errorMessage } }));
-        window.dispatchEvent(new Event("aiagent:sessions-updated"));
+        window.dispatchEvent(new Event("aiagent:chat-session-messages-updated"));
         return;
       }
       const contentEvents = completed?.events ?? [];
@@ -212,26 +230,28 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
       const content = [...contentEvents].reverse().find((event) => (event.type === "done" || event.type === "completed") && event.content?.trim())?.content
         ?? contentEvents.filter((event) => event.type === "content").map((event) => event.content ?? "").join("");
       window.dispatchEvent(new CustomEvent("aiagent:chat-stream-complete", { detail: { sessionId, streamId, commandId: request.command_id, projectId: request.code_project_id, content } }));
-      window.dispatchEvent(new Event("aiagent:sessions-updated"));
+      window.dispatchEvent(new Event("aiagent:chat-session-messages-updated"));
     }).catch((error) => {
       flushUpdates();
-      if (!streamsRef.current[streamId]) return;
-      const stopped = controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError");
-      const message = error instanceof Error ? error.message : "Chat stream failed.";
-      const idleTimeout = !stopped && message.includes("6 分钟没有收到服务端事件");
+      const stream = streamsRef.current[streamId];
+      if (!stream) return;
+      const reportedFailure = stream.terminalReason === "server_error" || stream.terminalReason === "result_unknown";
+      const stopped = !reportedFailure && (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError"));
+      const message = stream.errorMessage ?? (error instanceof Error ? error.message : "Chat stream failed.");
+      const idleTimeout = !stopped && error instanceof Error && "code" in error && error.code === "chat_stream_idle_timeout";
       const failedAt = Date.now();
       update(streamId, (current) => ({
         ...current,
         status: stopped ? "stopped" : "error",
         observedAt: Date.now(),
-        terminalReason: stopped ? "user_stopped" : idleTimeout ? "idle_timeout" : "transport_error",
+        terminalReason: reportedFailure ? stream.terminalReason : stopped ? "user_stopped" : idleTimeout ? "idle_timeout" : "transport_error",
         errorMessage: current.errorMessage ?? (stopped ? undefined : message),
         unread: !stopped,
-        retryAt: stopped || request.goal || (request.command_id && current.events.some((event) => event.type === "error")) ? undefined : failedAt + 20_000,
+        retryAt: stopped || request.goal || reportedFailure ? undefined : failedAt + 20_000,
         events: stopped || current.events.some((event) => event.type === "error") ? current.events : [...current.events, { type: "error", content: message }],
       }));
       window.dispatchEvent(new CustomEvent("aiagent:chat-stream-failed", { detail: { sessionId, streamId, projectId: request.code_project_id, stopped, error: message } }));
-      window.dispatchEvent(new Event("aiagent:sessions-updated"));
+      window.dispatchEvent(new Event("aiagent:chat-session-messages-updated"));
     }).finally(() => controllersRef.current.delete(streamId));
     return streamId;
   }, [flushUpdates, update]);
@@ -269,12 +289,14 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
   const retryStream = useCallback((streamId: string) => {
     const stream = streamsRef.current[streamId];
     const request = requestsRef.current.get(streamId);
-    if (!stream || stream.status !== "error" || !request || request.goal || controllersRef.current.has(streamId)) return;
+    if (!stream || !request || controllersRef.current.has(streamId)) return;
+    const action = getChatRetryAction(stream);
+    if (!action) return;
     cancelRetry(streamId);
     try {
       // A terminal command replays its error forever. Only explicit user action
       // can start a new operation; transport recovery retains the original ID.
-      if (stream.serverRejected && !request.recover_only) {
+      if (action === "rerun") {
         if (!window.confirm("重新执行本轮消息？之前已完成的工具操作可能再次执行，请先核对执行结果。")) return;
         startStream({ ...request, command_id: createStreamId(), recover_only: false }, streamId);
       } else if (request.delivery_intent && stream.events.some(event =>
@@ -304,7 +326,8 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
     const id = entry?.[0] ?? row.command_id;
     if (controllersRef.current.has(id)) return;
     const previous = streamsRef.current[id];
-    if (previous?.terminalReason === "completed" || previous?.status === "stopped" || previous?.serverRejected) return;
+    if (previous?.terminalReason === "completed" || previous?.status === "stopped" ||
+      previous?.terminalReason === "server_error" || previous?.terminalReason === "result_unknown") return;
     startStream({ session_id: row.session_id, command_id: row.command_id, agent: row.agent,
       message: "", recover_only: true, delivery_intent: "queue" }, id);
   }, [startStream]);

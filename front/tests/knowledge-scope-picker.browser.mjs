@@ -71,7 +71,7 @@ await page.route("**/api/**", async route => {
   else if (/\/sessions\/[^/]+$/.test(name)) body = { id: name.split("/").at(-1), title: "Fixture", messages: [], preferences: {}, project_id: 11 };
   await route.fulfill({ json: body });
 });
-await page.routeWebSocket("**/api/v1/chat/ws", socket => socket.onMessage(message => {
+await page.routeWebSocket("**/api/v1/chat/ws*", socket => socket.onMessage(message => {
   sent.push(JSON.parse(String(message)));
   socket.send(JSON.stringify({ type: "content", content: "合成响应" }));
   socket.send(JSON.stringify({ type: "completed" }));

@@ -62,6 +62,8 @@ internal sealed class ChatTurnExecutor(IChatOrchestrator orchestrator, ChatTurnP
         ChatCommandStore.Lease? command = null;
         ChatDeliveryService.Admission? delivery = null;
         CancellationTokenSource? deliveryCancellation = null;
+        AgentStreamEvent? terminalError = null;
+        var diagnosticStage = "codex_delivery_admission";
         async Task Emit(AgentStreamEvent value, CancellationToken token)
         {
             command?.Append(value);
@@ -84,6 +86,7 @@ internal sealed class ChatTurnExecutor(IChatOrchestrator orchestrator, ChatTurnP
             }
             request.ResumeQueued = false;
 
+            diagnosticStage = "codex_command_registration";
             var frozen = preparation.ResolveCanvasMaterials(user, request);
             command = (request.RecoverOnly || (request.Goal == null && !string.IsNullOrWhiteSpace(request.CommandId)))
                 ? commands.Begin(request, user, frozen?.ProjectIds) : null;
@@ -104,9 +107,12 @@ internal sealed class ChatTurnExecutor(IChatOrchestrator orchestrator, ChatTurnP
             cancellationToken = command?.Link(cancellationToken) ?? cancellationToken;
             await Task.Yield(); // Release the dispatcher after the queue position and execution lease are known.
             if (delivery is not null) await Emit(new AgentStreamEvent { Type = "delivery_started" }, cancellationToken);
+            diagnosticStage = "codex_turn_preparation";
             await preparation.PrepareAndRecordUserMessageAsync(user, request, cancellationToken, frozen);
             await Emit(new AgentStreamEvent { Type = "session_ready" }, cancellationToken);
+            diagnosticStage = "codex_memory_context";
             request.ServerMemoryContext = await memory.BuildPromptContextAsync(user, request, cancellationToken);
+            diagnosticStage = "codex_turn_dispatch";
             await TraceAsync(trace?.Complete("auth_session_context"), cancellationToken);
             await TraceAsync(trace?.Start("request_started"), cancellationToken);
             await TraceAsync(trace?.Complete("request_started"), cancellationToken);
@@ -114,6 +120,7 @@ internal sealed class ChatTurnExecutor(IChatOrchestrator orchestrator, ChatTurnP
             try { result = await orchestrator.CompleteStreamingAsync(request, output.ReceiveAsync, cancellationToken); }
             catch { await output.FlushAsync(); throw; }
             await output.CompleteProviderAsync(cancellationToken);
+            diagnosticStage = "codex_turn_persistence";
             await TraceAsync(trace?.Start("persistence"), cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             // Once finalization starts, finish history and accounting together even if Stop races it.
@@ -142,7 +149,7 @@ internal sealed class ChatTurnExecutor(IChatOrchestrator orchestrator, ChatTurnP
             var clientException = exception;
             if (exception is not ChatDeliveryException && string.Equals(request.Agent?.Trim(), "codex", StringComparison.OrdinalIgnoreCase))
             {
-                var failure = CodexDiagnosticException.ForRequest(exception, request);
+                var failure = CodexDiagnosticException.ForRequest(exception, request, diagnosticStage);
                 logger.LogError("[CodexDiagnostic] Id={DiagnosticId} Stage={Stage} Code={Code} ExceptionType={ExceptionType}", failure.DiagnosticId, failure.Stage, failure.Code, exception.GetType().Name);
                 await TraceAsync(trace?.ReportCodexFailure(failure), CancellationToken.None);
                 clientException = failure;
@@ -150,16 +157,19 @@ internal sealed class ChatTurnExecutor(IChatOrchestrator orchestrator, ChatTurnP
             if (output.ProviderStarted) await TraceAsync(trace?.FailProvider("request_failed"), CancellationToken.None);
             await TraceAsync(trace?.Fail("request_completed", "request_failed"), CancellationToken.None);
             await debugTraceStore.SaveAsync(user, request.SessionId, trace, CancellationToken.None);
-            await Emit(new AgentStreamEvent
+            terminalError = new AgentStreamEvent
             {
                 Type = "error",
                 Content = ChatExecutionErrors.ToClientError(clientException, request)
-            }, CancellationToken.None);
+            };
+            command?.Append(terminalError);
         }
         finally
         {
             try { command?.Dispose(); }
             finally { deliveryCancellation?.Dispose(); if (delivery is not null) await delivery.DisposeAsync(); }
         }
+        // An observer can submit its next turn as soon as it receives the error.
+        if (terminalError is not null) await send(terminalError, CancellationToken.None);
     }
 }

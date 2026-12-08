@@ -11,7 +11,8 @@ namespace AiAgent.Backend.Services.Chat.Orchestration;
 internal sealed class ChatDeliveryWorker(IServiceScopeFactory scopes, ChatDeliveryService deliveries,
     ILogger<ChatDeliveryWorker> logger, ChatDeliveryHealth health) : BackgroundService
 {
-    private sealed class ObserverLagException : Exception;
+    private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(15);
+    private sealed class ObservationInterruptedException : Exception;
 
     private sealed record Submission(AuthenticatedUser User, ChatCompleteRequest Request, ChatDebugTrace? Trace,
         ChatDeliveryService.Reservation Reservation, ChatDeliveryProbe? Probe, Channel<AgentStreamEvent> Events);
@@ -37,10 +38,12 @@ internal sealed class ChatDeliveryWorker(IServiceScopeFactory scopes, ChatDelive
         var scheduling = ScheduleAsync(submission);
         try
         {
-            await foreach (var value in events.Reader.ReadAllAsync(connection))
-                await send(value, connection);
+            if (request.TransportHeartbeat)
+                await ObserveWithHeartbeatAsync(events.Reader, send, HeartbeatInterval, connection);
+            else
+                await foreach (var value in events.Reader.ReadAllAsync(connection)) await send(value, connection);
         }
-        catch (ObserverLagException)
+        catch (ObservationInterruptedException)
         {
             // An incomplete transport stream triggers read-only recovery of this command.
         }
@@ -49,6 +52,39 @@ internal sealed class ChatDeliveryWorker(IServiceScopeFactory scopes, ChatDelive
             // Finishing the reader never revokes the execution lease.
             events.Writer.TryComplete();
             await scheduling;
+        }
+    }
+
+    internal static async Task ObserveWithHeartbeatAsync(ChannelReader<AgentStreamEvent> events, AgentStreamEventHandler send,
+        TimeSpan interval, CancellationToken connection)
+    {
+        using var timer = new PeriodicTimer(interval);
+        var lastSent = Stopwatch.GetTimestamp();
+        var readable = events.WaitToReadAsync(connection).AsTask();
+        var tick = timer.WaitForNextTickAsync(connection).AsTask();
+        while (true)
+        {
+            await Task.WhenAny(readable, tick);
+            if (readable.IsCompleted)
+            {
+                if (!await readable) return;
+                while (events.TryRead(out var value))
+                {
+                    await send(value, connection);
+                    lastSent = Stopwatch.GetTimestamp();
+                }
+                readable = events.WaitToReadAsync(connection).AsTask();
+            }
+            if (tick.IsCompleted)
+            {
+                if (!await tick) return;
+                if (!readable.IsCompleted && Stopwatch.GetElapsedTime(lastSent) >= interval)
+                {
+                    await send(new AgentStreamEvent { Type = "heartbeat" }, connection);
+                    lastSent = Stopwatch.GetTimestamp();
+                }
+                tick = timer.WaitForNextTickAsync(connection).AsTask();
+            }
         }
     }
 
@@ -117,7 +153,7 @@ internal sealed class ChatDeliveryWorker(IServiceScopeFactory scopes, ChatDelive
                 if (observing && !job.Events.Writer.TryWrite(value))
                 {
                     observing = false;
-                    job.Events.Writer.TryComplete(new ObserverLagException());
+                    job.Events.Writer.TryComplete(new ObservationInterruptedException());
                 }
                 return Task.CompletedTask;
             }
@@ -127,7 +163,8 @@ internal sealed class ChatDeliveryWorker(IServiceScopeFactory scopes, ChatDelive
         {
             bookkeepingFailed = error is not OperationCanceledException || !stoppingToken.IsCancellationRequested;
             logger.LogWarning("Background chat delivery ended during bookkeeping ({ExceptionType}).", error.GetType().Name);
-            job.Events.Writer.TryComplete(error);
+            // The delivery was accepted. A bookkeeping exception cannot establish its outcome.
+            job.Events.Writer.TryComplete(new ObservationInterruptedException());
         }
         finally
         {

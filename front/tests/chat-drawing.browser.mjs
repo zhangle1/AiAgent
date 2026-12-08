@@ -49,7 +49,7 @@ await page.route("**/api/**", async (route) => {
   }
   await route.fulfill({ json: body });
 });
-await page.routeWebSocket("**/api/v1/chat/ws", (socket) => socket.onMessage(() => { sent++; }));
+await page.routeWebSocket("**/api/v1/chat/ws*", (socket) => socket.onMessage(() => { sent++; }));
 
 try {
   await page.goto(process.env.CHAT_DRAWING_TEST_URL ?? "http://127.0.0.1:3782/chat", { timeout: 120_000 });

@@ -67,7 +67,7 @@ export type CollaborationFollowup = {
 export type CollaborationFollowupOptions = { attempt: number; can_steer: boolean };
 export type CanvasAcceptanceReceipt = { author: string; accepted_at: string; comment?: string | null };
 export type CanvasAreaNote = { id: string; area: string; version: number; text: string; author: string; published_at: string;
-  source_node_id?: string | null; source_attempt?: number | null; file?: string | null };
+  source_node_id?: string | null; source_attempt?: number | null; file?: string | null; is_deliverable?: boolean };
 export type CollaborationRun = { id: string; version: number; status: CollaborationStatus; goal: string; goal_version?: number; scope: CollaborationScope; created_at: string; tasks: CollaborationTask[]; source_run_id?: string | null; acceptance?: string | null; acceptance_receipt?: CanvasAcceptanceReceipt | null; current_announcement?: CollaborationAnnouncement | null; followups?: CollaborationFollowup[] | null; materials?: CanvasMaterialSnapshot[] | null; materials_version?: number; created_task_nodes?: boolean; announcement_lead_node_id?: string | null; subtask_proposals?: CanvasSubtaskProposal[] | null; dependency_lead_node_id?: string | null; has_dependency_adjustments?: boolean; max_parallel_tasks?: number; area_notes?: CanvasAreaNote[] | null; planning_lead?: { run_id: string; task: CollaborationTask } | null };
 export type CanvasSubtaskProposal = { id: string; title: string; instruction: string; expected_deliverable?: string | null; status: "pending" | "approved" | "dismissed";
   source_node_id: string; source_attempt: number; project_id: number; approved_node_id?: string | null };

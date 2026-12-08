@@ -18,8 +18,11 @@ Select-String -Path '.\runtime\backend.out.log','.\runtime\backend.err.log' -Sim
 
 | 阶段 / 字段 | 含义 |
 | --- | --- |
-| `codex_request_context` | 进入模型前的身份、附件、项目引用或上下文处理失败 |
-| `codex_model_resolution` | 管理端模型策略及推理等级校验 |
+| `codex_request_context` | 旧版本或非流式请求的通用上下文错误 |
+| `codex_delivery_admission` / `codex_command_registration` | 投递权限、命令登记或历史结果恢复 |
+| `codex_turn_preparation` / `codex_memory_context` | 附件与项目引用、提问写入或会话记忆构建 |
+| `codex_turn_dispatch` / `codex_turn_persistence` | 模型路由、回复入库或轮次结束确认 |
+| `codex_model_resolution` | 管理端模型策略及推理等级校验。已批准的画布任务遇到失效的旧模型预设时使用策略默认模型，诊断记录 `canvas_default_model_fallback`。 |
 | `codex_workspace` | 服务器上的项目工作目录 |
 | `codex_session_acquire` | 当前用户会话并发控制 |
 | `codex_session_resume` / `resume_selected` | 是否从数据库选择了旧 CLI 会话 |

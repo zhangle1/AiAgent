@@ -178,6 +178,9 @@ public sealed class ChatCompleteRequest
     [JsonIgnore]
     public string? RuntimeUserId { get; set; }
 
+    [JsonIgnore]
+    internal bool TransportHeartbeat { get; set; }
+
     /// <summary>
     /// Authenticated user's account name copied by the server for Git commit guidance. Never accepted from the browser.
     /// </summary>

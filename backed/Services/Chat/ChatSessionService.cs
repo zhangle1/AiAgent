@@ -19,7 +19,7 @@ public interface IChatSessionService
     Task RecordUserMessageAsync(AuthenticatedUser user, ChatCompleteRequest request, CancellationToken cancellationToken);
     Task RecordAssistantMessageAsync(AuthenticatedUser user, ChatCompleteRequest request, string content, string? thinking, object? citations, string? modelId, string? model, CancellationToken cancellationToken);
     Task<List<ChatSessionSummaryDto>> ListAsync(AuthenticatedUser user, int limit, CancellationToken cancellationToken);
-    Task<ChatSessionDetailDto?> GetAsync(AuthenticatedUser user, string sessionId, CancellationToken cancellationToken);
+    Task<ChatSessionDetailDto?> GetAsync(AuthenticatedUser user, string sessionId, CancellationToken cancellationToken, long? afterMessageId = null);
     Task<bool> RenameAsync(AuthenticatedUser user, string sessionId, string title, CancellationToken cancellationToken);
     Task<bool> ArchiveAsync(AuthenticatedUser user, string sessionId, CancellationToken cancellationToken);
     Task<bool> DeleteAsync(AuthenticatedUser user, string sessionId, CancellationToken cancellationToken);
@@ -216,26 +216,48 @@ public sealed class ChatSessionService : IChatSessionService
     public Task<List<ChatSessionSummaryDto>> ListAsync(AuthenticatedUser user, int limit, CancellationToken cancellationToken)
     {
         var sessions = _db.Queryable<AiChatSession>().Where(x => x.UserId == user.Id && !x.IsDeleted && !x.IsArchived).OrderByDescending(x => x.IsPinned).OrderByDescending(x => x.SortOrder).OrderByDescending(x => x.UpdatedAt).Take(limit).ToList();
+        if (sessions.Count == 0) return Task.FromResult(new List<ChatSessionSummaryDto>());
         var ids = sessions.Select(x => x.Id).ToList();
-        var messages = ids.Count == 0 ? new List<AiChatMessage>() : _db.Queryable<AiChatMessage>().Where(x => ids.Contains(x.SessionId)).OrderByDescending(x => x.Id).ToList();
+        var activity = _db.Queryable<AiChatMessage>().Where(x => ids.Contains(x.SessionId)).GroupBy(x => x.SessionId)
+            .Select(x => new
+            {
+                x.SessionId,
+                Count = SqlFunc.AggregateCount(x.Id),
+                LatestId = SqlFunc.AggregateMax(x.Id),
+                LatestAssistantId = SqlFunc.AggregateMax(SqlFunc.IIF(x.Role.ToLower() == "assistant", x.Id, 0L))
+            }).ToList().ToDictionary(x => x.SessionId);
+        var latestIds = activity.Values.Select(x => x.LatestId).ToList();
+        var assistantIds = activity.Values.Select(x => x.LatestAssistantId).Where(id => id > 0).ToList();
+        var latestText = latestIds.Count == 0 ? new Dictionary<long, string>() : _db.Queryable<AiChatMessage>()
+            .Where(x => latestIds.Contains(x.Id)).Select(x => new { x.Id, x.Content }).ToList().ToDictionary(x => x.Id, x => x.Content);
+        var assistantMeta = assistantIds.Count == 0 ? new Dictionary<long, string?>() : _db.Queryable<AiChatMessage>()
+            .Where(x => assistantIds.Contains(x.Id)).Select(x => new { x.Id, x.MetadataJson }).ToList().ToDictionary(x => x.Id, x => x.MetadataJson);
         var projectIds = sessions.Where(x => x.CodeProjectId.HasValue).Select(x => x.CodeProjectId!.Value).Distinct().ToList();
         var projects = projectIds.Count == 0 ? new Dictionary<long, AiCodeProject>() : _db.Queryable<AiCodeProject>().Where(x => projectIds.Contains(x.Id) && !x.IsDeleted).ToList().ToDictionary(x => x.Id);
-        return Task.FromResult(sessions.Select(session => ToSummary(session, messages.Where(x => x.SessionId == session.Id).ToList(), projects.GetValueOrDefault(session.CodeProjectId ?? 0))).ToList());
+        return Task.FromResult(sessions.Select(session =>
+        {
+            var row = activity.GetValueOrDefault(session.Id);
+            return ToSummary(session, row?.Count ?? 0, latestText.GetValueOrDefault(row?.LatestId ?? 0),
+                assistantMeta.GetValueOrDefault(row?.LatestAssistantId ?? 0), projects.GetValueOrDefault(session.CodeProjectId ?? 0));
+        }).ToList());
     }
 
-    public Task<ChatSessionDetailDto?> GetAsync(AuthenticatedUser user, string sessionId, CancellationToken cancellationToken)
+    public Task<ChatSessionDetailDto?> GetAsync(AuthenticatedUser user, string sessionId, CancellationToken cancellationToken, long? afterMessageId = null)
     {
         var session = _db.Queryable<AiChatSession>().First(x => x.Id == sessionId && x.UserId == user.Id && !x.IsDeleted);
         if (session == null) return Task.FromResult<ChatSessionDetailDto?>(null);
-        var messages = _db.Queryable<AiChatMessage>().Where(x => x.SessionId == session.Id).OrderBy(x => x.Id).ToList();
+        var history = _db.Queryable<AiChatMessage>().Where(x => x.SessionId == session.Id);
+        var after = afterMessageId.GetValueOrDefault();
+        var messages = history.Clone().WhereIF(after > 0, x => x.Id > after).OrderBy(x => x.Id).ToList();
         var dto = new ChatSessionDetailDto
         {
             Id = session.Id,
             Title = session.Title,
             CreatedAt = session.CreatedAt,
             UpdatedAt = session.UpdatedAt,
-            MessageCount = messages.Count,
-            LastMessage = messages.LastOrDefault()?.Content ?? string.Empty,
+            MessageCount = after > 0 ? history.Count() : messages.Count,
+            LastMessage = after > 0 ? string.Empty : messages.LastOrDefault()?.Content ?? string.Empty,
+            MessagesAfterId = after > 0 ? after : null,
             ProjectId = session.CodeProjectId,
             ProjectName = session.CodeProjectId.HasValue ? _db.Queryable<AiCodeProject>().Where(x => x.Id == session.CodeProjectId.Value && !x.IsDeleted).Select(x => x.DisplayName).First() : null,
             SortOrder = session.SortOrder ?? 0,
@@ -426,18 +448,21 @@ public sealed class ChatSessionService : IChatSessionService
         return JsonSerializer.Serialize(preferences);
     }
     internal static ChatSessionSummaryDto ToSummary(AiChatSession session, List<AiChatMessage> messages, AiCodeProject? project)
+        => ToSummary(session, messages.Count, messages.FirstOrDefault()?.Content,
+            messages.FirstOrDefault(item => string.Equals(item.Role, "assistant", StringComparison.OrdinalIgnoreCase))?.MetadataJson, project);
+
+    private static ChatSessionSummaryDto ToSummary(AiChatSession session, int messageCount, string? latestContent, string? assistantMetadata, AiCodeProject? project)
     {
         var preferences = DeserializeObject(session.PreferencesJson);
-        var assistant = messages.FirstOrDefault(item => string.Equals(item.Role, "assistant", StringComparison.OrdinalIgnoreCase));
-        var metadata = assistant is null ? new Dictionary<string, object?>() : DeserializeObject(assistant.MetadataJson);
+        var metadata = DeserializeObject(assistantMetadata);
         return new ChatSessionSummaryDto
         {
             Id = session.Id,
             Title = session.Title,
             CreatedAt = session.CreatedAt,
             UpdatedAt = session.UpdatedAt,
-            MessageCount = messages.Count,
-            LastMessage = messages.FirstOrDefault()?.Content ?? string.Empty,
+            MessageCount = messageCount,
+            LastMessage = latestContent ?? string.Empty,
             ProjectId = session.CodeProjectId,
             ProjectName = project?.DisplayName,
             SortOrder = session.SortOrder ?? 0,

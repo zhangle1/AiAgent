@@ -56,7 +56,7 @@ await page.route("**/api/**", async route => {
   else if (name.startsWith("/api/v1/chat/attachments/files/")) body = { ok: true };
   await route.fulfill({ json: body });
 });
-await page.routeWebSocket("**/api/v1/chat/ws", socket => socket.onMessage(message => {
+await page.routeWebSocket("**/api/v1/chat/ws*", socket => socket.onMessage(message => {
   const request=JSON.parse(String(message)); sent.push(request);
   if(request.goal) goalState={id:"fixture-goal",objective:request.goal.objective,status:"complete",tokensUsed:19649,timeUsedSeconds:11,version:2,running:false,stopReason:null,tokenBudget:10000000};
   socket.send(JSON.stringify({ type: "content", content: request.message === "继续提问" ? "空本体照常回复" : "合成响应" }));

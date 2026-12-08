@@ -16,6 +16,7 @@ const errors = []; const sent = []; let uploads = 0; let goalState = null;
 let deliveriesUnavailable = true;
 let signedIn = false;
 const prematureRecovery = [];
+const historyRefreshes = [];
 const queue = []; const canceled = []; const sockets = new Map(); const history = []; let sequence = 0;
 page.on("pageerror", error => errors.push(error.message));
 await page.addInitScript(() => localStorage.setItem("aiagent.frontend-onboarding.completed", "true"));
@@ -52,7 +53,12 @@ await page.route("**/api/**", async route => {
     goalState={...goalState,status:"ended",version:goalState.version+1}; body={goal:goalState};
   }
   else if (/\/sessions\/[^/]+\/goal$/.test(name)) body = { goal: goalState };
-  else if (/\/sessions\/[^/]+$/.test(name)) body = { id: name.split("/").at(-1), title: "Fixture", messages: history, preferences: { agent: "codex", codex_model_id: "fixture" }, project_id: 11 };
+  else if (/\/sessions\/[^/]+$/.test(name)) {
+    const after = Number(url.searchParams.get("after_message_id"));
+    const messages = after ? history.filter(item => item.id > after) : history;
+    historyRefreshes.push({ sessionId: name.split("/").at(-1), after, count: messages.length });
+    body = { id: name.split("/").at(-1), title: "Fixture", messages, messages_after_id: after || undefined, preferences: { agent: "codex", codex_model_id: "fixture" }, project_id: 11 };
+  }
   else if (name === "/api/v1/chat/attachments/files" && route.request().method() === "POST") { uploads++; body = { id: "fixture-document", file_name: "追加.txt", content_type: "text/plain", size_bytes: 12, kind: "document", extraction_status: "ready" }; }
   else if (name === "/api/v1/chat/attachments/images" && route.request().method() === "POST") body = { id: "fixture-image", file_name: "追加.png", content_type: "image/png", size_bytes: 8 };
   else if (name.startsWith("/api/v1/chat/attachments/files/")) body = { ok: true };
@@ -61,7 +67,7 @@ await page.route("**/api/**", async route => {
 
 function message(role, content, created_at, metadata) { history.push({ id: ++sequence, role, content, created_at, metadata }); }
 function emit(socket, type, content) { socket.send(JSON.stringify({ type, content })); }
-await page.routeWebSocket("**/api/v1/chat/ws", socket => socket.onMessage(raw => {
+await page.routeWebSocket("**/api/v1/chat/ws*", socket => socket.onMessage(raw => {
   const request = JSON.parse(String(raw)); sent.push(request);
   if (request.command_id === "pending-before-login") {
     if (!signedIn) prematureRecovery.push(request);
@@ -320,6 +326,13 @@ try {
     const question = Array.from(document.querySelectorAll("[data-chat-question]")).at(-1);
     return question && Math.abs(question.getBoundingClientRect().top - question.parentElement.getBoundingClientRect().top - 16) < 2;
   });
+  const after = history.at(-1).id;
+  message("user", "增量同步提问");
+  message("assistant", "增量同步回复");
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("aiagent:chat-stream-complete", { detail: { sessionId: "long-navigation" } })));
+  await page.getByText("增量同步回复", { exact: true }).waitFor();
+  assert.deepEqual(historyRefreshes.at(-1), { sessionId: "long-navigation", after, count: 2 });
+  assert.equal(await page.getByText("导航测试提问 1", { exact: true }).count(), 1);
   assert.deepEqual(errors, []);
   console.log(`PASS: continuous delivery, queue/steer intent, refresh and resume, stopping across browser sessions, 390px layout, long-session navigation, and Beijing timestamps. Screenshots: ${artifacts}`);
 } finally { await browser.close(); }

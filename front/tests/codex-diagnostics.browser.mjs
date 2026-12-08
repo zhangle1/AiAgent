@@ -35,7 +35,7 @@ await page.route("**/api/**", async route => {
   if (name.endsWith("/image-ocr-policy")) body = { enabled: false, native_image_input_enabled: false };
   await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
 });
-await page.routeWebSocket("**/api/v1/chat/ws", socket => socket.onMessage(raw => {
+await page.routeWebSocket("**/api/v1/chat/ws*", socket => socket.onMessage(raw => {
   requests.push(JSON.parse(raw));
   socket.send(JSON.stringify({ type: "debug_trace", debug_trace: { ...failure, status: "started", error_code: null, message: null, stage: "codex_process_start" } }));
   socket.send(JSON.stringify({ type: "debug_trace", debug_trace: failure }));

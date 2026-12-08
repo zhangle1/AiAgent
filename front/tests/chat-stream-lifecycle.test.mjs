@@ -49,6 +49,27 @@ test("an opened stream that stops producing events reaches an error terminal sta
   assert.match(result.error?.message ?? "", /没有收到|未收到|事件/);
 });
 
+test("WebSocket switches to the short connection timeout after a server heartbeat", async (t) => {
+  const delays = [];
+  const originalTimer = window.setTimeout;
+  t.mock.method(window, "setTimeout", (callback, delay) => {
+    delays.push(delay);
+    return originalTimer(callback, delay);
+  });
+  const events = [];
+  installSocket(socket => queueMicrotask(() => {
+    socket.onmessage?.({ data: '{"type":"delivery_accepted"}' });
+    socket.onmessage?.({ data: '{"type":"heartbeat"}' });
+  }));
+  await assert.rejects(
+    streamCompleteChat({ command_id: "heartbeat", session_id: "session", message: "work", delivery_intent: "queue" }, event => events.push(event.type)),
+    { name: "ChatStreamError", code: "chat_stream_idle_timeout" },
+  );
+  assert.deepEqual(events, ["delivery_accepted", "heartbeat"]);
+  assert.ok(delays.includes(360_000));
+  assert.equal(delays.at(-1), 55_000);
+});
+
 test("a WebSocket failure after request submission does not replay the turn over SSE", async () => {
   let fetchCalls = 0;
   globalThis.fetch = async () => {
@@ -128,6 +149,45 @@ test("an SSE response that stops producing bytes reaches an error terminal state
     streamCompleteChat({ session_id: "idle-sse-stream", message: "test", agent: "codex" }, () => {}),
     (error) => error?.name === "ChatStreamError" && /没有收到/.test(error.message),
   );
+});
+
+test("an explicit SSE failure preserves the server diagnostic when the stream ends", async () => {
+  globalThis.WebSocket = class FailedWebSocket {
+    constructor() { queueMicrotask(() => this.onerror?.()); }
+    close() {}
+  };
+  const failure = { type: "error", content: "codex_turn_preparation: diagnostic-id" };
+  globalThis.fetch = async () => new Response(`data: ${JSON.stringify(failure)}\n\n`);
+  const events = [];
+  await assert.rejects(
+    streamCompleteChat({ command_id: "failed", session_id: "session", message: "test" }, (event) => events.push(event)),
+    { name: "ChatStreamError", message: failure.content },
+  );
+  assert.deepEqual(events, [failure]);
+});
+
+test("SSE fallback requests and honors the negotiated heartbeat", async (t) => {
+  const delays = [];
+  const originalTimer = window.setTimeout;
+  t.mock.method(window, "setTimeout", (callback, delay) => {
+    delays.push(delay);
+    return originalTimer(callback, delay);
+  });
+  globalThis.WebSocket = class FailedWebSocket {
+    constructor() { queueMicrotask(() => this.onerror?.()); }
+    close() {}
+  };
+  globalThis.fetch = async url => {
+    assert.equal(url, "/api/v1/chat/complete/stream?heartbeat=1");
+    return new Response(new ReadableStream({
+      start(stream) { stream.enqueue(new TextEncoder().encode('data: {"type":"heartbeat"}\n\n')); },
+    }));
+  };
+  await assert.rejects(
+    streamCompleteChat({ command_id: "heartbeat", session_id: "session", message: "work", delivery_intent: "queue" }, () => {}),
+    { name: "ChatStreamError", code: "chat_stream_idle_timeout" },
+  );
+  assert.equal(delays.at(-1), 55_000);
 });
 
 test("stopping after SSE headers aborts the open response body", async () => {

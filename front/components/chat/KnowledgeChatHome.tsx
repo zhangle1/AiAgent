@@ -24,7 +24,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Activity, ArrowUp, BookOpen, Bot, Braces, Check, ChevronDown, ChevronRight, Copy, Eye, FileCode2, FileText, FolderSearch, Globe2, ListTodo, Loader2, Menu, Mic, PanelRight, Plus, RefreshCw, Search, ShieldAlert, ShieldCheck, Sparkles, Square, Terminal, UserRound, X, ZoomIn, ZoomOut } from "lucide-react";
 import { chatImagePreviewUrl, deleteChatFile, deleteChatImage, persistedChatImageUrl, uploadChatDrawing, uploadChatFile, uploadChatImage, type ChatDebugTraceEvent, type ChatFileAttachment, type ChatImageAttachment, type ChatStreamEvent, type CodexSandboxMode } from "@/lib/chat-api";
 import { ChatDeliveryQueue } from "./ChatDeliveryQueue";
-import { useChatStreams, type ChatStreamRecord, type ObservedChatDelivery } from "@/components/chat/ChatStreamProvider";
+import { getChatRetryAction, useChatStreams, type ChatStreamRecord, type ObservedChatDelivery } from "@/components/chat/ChatStreamProvider";
 import { ChatRetryNotice } from "@/components/chat/ChatRetryNotice";
 import { MarkdownMessage } from "@/components/chat/MarkdownMessage";
 import { VisualizationToolbar } from "@/components/chat/visualization/VisualizationToolbar";
@@ -85,6 +85,7 @@ type ChatMessage = {
   observedAt?: number;
   streamHealth?: ChatStreamRecord["health"];
   streamTerminalReason?: ChatStreamRecord["terminalReason"];
+  connectionHeartbeat?: boolean;
   lastEventType?: ChatStreamEvent["type"];
   elapsedSeconds?: number;
   iteration?: number;
@@ -249,6 +250,7 @@ function mergeStreamMessages(items: ChatMessage[], streams: ChatStreamRecord[], 
       timestamp: stream.status === "streaming" ? undefined : stream.observedAt,
       observedAt: stream.observedAt,
       streamHealth: stream.health,
+      connectionHeartbeat: stream.connectionHeartbeat,
       streamTerminalReason: stream.terminalReason,
       lastEventType: stream.lastEventType,
       content: stream.status === "done" ? message.content.trim() || t("chat.emptyAnswer") : message.content,
@@ -308,6 +310,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   const [designMode, setDesignMode] = useState(false);
   useEffect(() => { setDesignMode(false); }, [selectedProjectId, activeSessionId]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const historyRef = useRef<{ sessionId: string; messages: ChatMessage[]; lastId?: number } | null>(null);
   const [readyTaskHandoff, setReadyTaskHandoff] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [ontologyAttachment, setOntologyAttachment] = useState<OntologyAttachment | null>(null);
@@ -610,7 +613,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   }, [activeSessionId]);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     const previousSessionId = activeSessionIdRef.current;
     const currentContainer = messagesScrollRef.current;
     if (previousSessionId && previousSessionId !== requestedSessionId && currentContainer) {
@@ -618,6 +621,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
     }
     if (!requestedSessionId) {
       pendingSessionIdRef.current = null;
+      historyRef.current = null;
       setActiveSessionId(null);
       const defaultKnowledgeBase = knowledgeBases.find((kb) => kb.is_default);
       setSelectedKbNames(defaultKnowledgeBase ? [defaultKnowledgeBase.name] : []);
@@ -637,9 +641,9 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
       return;
     }
     setVisualizationType(null);
-    void getSession(requestedSessionId)
+    void getSession(requestedSessionId, { signal: controller.signal })
       .then((session) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         const draft = session.messages.length === 0 ? sessionDraft(session.preferences) : null;
         shouldStickToBottomRef.current = !scrollPositionsRef.current.has(session.id);
         setActiveSessionId(session.id);
@@ -652,7 +656,9 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
           : typeof session.preferences.knowledge_scope_uri === "string" ? [session.preferences.knowledge_scope_uri] : [];
         setSelectedKnowledgeScopeUris(savedScopes);
         setSelectedProjectId(session.project_id ?? null);
-        setMessages(toHistoryMessages(session));
+        const persisted = toHistoryMessages(session);
+        historyRef.current = { sessionId: session.id, messages: persisted, lastId: session.messages.at(-1)?.id };
+        setMessages(persisted);
         setInput(draft?.content ?? "");
         setImageAttachments(draft?.imageAttachments.map((attachment) => ({ ...attachment, previewUrl: chatImagePreviewUrl(attachment.id) })) ?? []);
         setDocumentAttachments([]);
@@ -660,29 +666,40 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
         clearFinishedStreams(session.id);
       })
       .catch((ex) => {
-        if (!cancelled) setError(ex instanceof Error ? ex.message : t("chat.errorLoadKnowledge"));
+        if (!controller.signal.aborted) setError(ex instanceof Error ? ex.message : t("chat.errorLoadKnowledge"));
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [clearFinishedStreams, requestedNewSessionKey, requestedSessionId, t]);
 
   useEffect(() => {
-    let generation = 0;
     let timer: number | undefined;
+    let refresh: AbortController | undefined;
+    let completedSession: string | undefined;
     const refreshSessionHistory = (event: Event) => {
       const sessionId = (event as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
       if (!sessionId || sessionId !== activeSessionIdRef.current) return;
       const completion = event.type === "aiagent:chat-stream-complete";
-      const current = ++generation;
+      if (completion) completedSession = sessionId;
+      refresh?.abort();
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        void getSession(sessionId)
+        const controller = new AbortController();
+        refresh = controller;
+        const previous = historyRef.current?.sessionId === sessionId ? historyRef.current : null;
+        const afterMessageId = previous?.lastId;
+        void getSession(sessionId, { afterMessageId, signal: controller.signal })
           .then((session) => {
-            if (current !== generation || activeSessionIdRef.current !== session.id) return;
+            if (controller.signal.aborted || sessionId !== session.id || activeSessionIdRef.current !== sessionId) return;
+            const incoming = toHistoryMessages(session);
+            const isIncremental = !!previous && afterMessageId !== undefined && session.messages_after_id === afterMessageId;
+            const persisted = isIncremental ? previous.messages.concat(incoming) : incoming;
+            historyRef.current = { sessionId, messages: persisted, lastId: session.messages.at(-1)?.id ?? (isIncremental ? afterMessageId : undefined) };
             setSelectedProjectId(session.project_id ?? null);
-            setMessages(toHistoryMessages(session));
-            if (completion) clearFinishedStreams(session.id);
+            setMessages(persisted);
+            if (completedSession === sessionId) {
+              completedSession = undefined;
+              clearFinishedStreams(session.id);
+            }
           })
           .catch(() => {
             // The live stream remains visible; the next session entry retries history loading.
@@ -692,7 +709,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
     window.addEventListener("aiagent:chat-stream-complete", refreshSessionHistory);
     window.addEventListener("aiagent:chat-history-ready", refreshSessionHistory);
     return () => {
-      generation++;
+      refresh?.abort();
       window.clearTimeout(timer);
       window.removeEventListener("aiagent:chat-stream-complete", refreshSessionHistory);
       window.removeEventListener("aiagent:chat-history-ready", refreshSessionHistory);
@@ -1195,7 +1212,6 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
         const streamMessageId = `stream:${streamId}`;
         return items.some((message) => message.id === streamMessageId) ? items.filter((message) => message.id !== assistantId) : items.map((message) => (message.id === assistantId ? { ...message, id: streamMessageId } : message));
       });
-      window.dispatchEvent(new Event("aiagent:sessions-updated"));
     } catch (ex) {
       setError(ex instanceof Error ? ex.message : t("chat.errorSearch"));
       setMessages((items) =>
@@ -1591,7 +1607,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
                     onDismissFailure={message.status === "error" ? dismissFailure : undefined}
                     onPreviewImage={setPreviewingImage}
                     onRetry={
-                      message.role === "assistant"
+                      message.role === "assistant" && (!failed || getChatRetryAction(failed))
                         ? () => {
                             if (failed) {
                               retryStream(failed.id);
@@ -2978,7 +2994,9 @@ const MessageBubble = memo(function MessageBubble({ message, onRetry, onDismissF
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[12px] text-amber-900">
             <div>
               <p className="font-semibold">已 {quietSeconds} 秒未收到新的执行事件</p>
-              <p className="mt-0.5 leading-5 text-amber-700">连接尚未返回完成或中断状态。系统会在连续 6 分钟无事件后自动停止，避免一直卡在执行中。</p>
+              <p className="mt-0.5 leading-5 text-amber-700">{message.connectionHeartbeat
+                ? "连接已收到服务器心跳，正在等待模型或工具返回。连接丢失时会查询原命令。"
+                : "连接尚未返回完成或中断状态。连续 6 分钟无响应后会尝试查询原命令。"}</p>
               {message.trace?.length ? <p className="mt-1 max-w-2xl truncate text-[11px] text-amber-700" title={message.trace.at(-1)}>最后事件：{message.trace.at(-1)}</p> : null}
             </div>
             <button type="button" onClick={onOpenDiagnostics} className="shrink-0 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 font-medium text-amber-800 hover:bg-amber-100">诊断记录</button>
@@ -2994,7 +3012,7 @@ const MessageBubble = memo(function MessageBubble({ message, onRetry, onDismissF
               <div className="mt-2 flex flex-wrap gap-2">
                 {message.attachments.map((attachment) => (
                   <button key={attachment.id} type="button" onClick={() => onPreviewImage(attachment)} className="cursor-zoom-in rounded-lg focus:outline-none focus:ring-2 focus:ring-white/80" aria-label={`放大 ${attachment.file_name}`}>
-                    <img src={attachment.previewUrl} alt={attachment.file_name} className="h-24 max-w-48 rounded-lg border border-white/30 object-cover" />
+                    <img src={attachment.previewUrl} alt={attachment.file_name} loading="lazy" decoding="async" className="h-24 max-w-48 rounded-lg border border-white/30 object-cover" />
                   </button>
                 ))}
               </div>
@@ -3093,7 +3111,11 @@ function chatRunState(message: ChatMessage): { label: string; tone: string; dot:
     return { label: message.agent === "codex" ? "Codex 正在执行" : "模型正在执行", tone: "border-blue-200 bg-blue-50 text-blue-700", dot: "bg-blue-500 animate-pulse" };
   }
   if (message.status === "stopped") return { label: "已由你中断", tone: "border-amber-200 bg-amber-50 text-amber-800", dot: "bg-amber-500" };
-  if (message.status === "error") return { label: message.streamTerminalReason === "idle_timeout" ? "无事件超时 · 已停止" : "执行失败或连接中断", tone: "border-rose-200 bg-rose-50 text-rose-700", dot: "bg-rose-500" };
+  if (message.status === "error") {
+    const reason = message.streamTerminalReason;
+    const label = reason === "idle_timeout" ? "等待事件超时" : reason === "transport_error" ? "连接中断" : reason === "result_unknown" ? "执行结果待确认" : "执行失败";
+    return { label, tone: "border-rose-200 bg-rose-50 text-rose-700", dot: "bg-rose-500" };
+  }
   if (message.modificationStatus === "completed_changed") return { label: "正常完成 · 已修改文件", tone: "border-emerald-200 bg-emerald-50 text-emerald-700", dot: "bg-emerald-500" };
   if (message.modificationStatus === "completed_no_change") return { label: "正常完成 · 未修改文件", tone: "border-emerald-200 bg-emerald-50 text-emerald-700", dot: "bg-emerald-500" };
   return { label: "正常完成", tone: "border-emerald-200 bg-emerald-50 text-emerald-700", dot: "bg-emerald-500" };
@@ -3165,6 +3187,12 @@ function debugStageLabel(stage: string) {
     codex_app_server_start: "app-server 准备",
     codex_app_server_turn: "app-server 调用",
     codex_request_context: "请求上下文准备",
+    codex_delivery_admission: "会话投递与鉴权",
+    codex_command_registration: "命令登记与恢复",
+    codex_turn_preparation: "附件、项目上下文与提问写入",
+    codex_memory_context: "构建会话记忆上下文",
+    codex_turn_dispatch: "模型路由与调用",
+    codex_turn_persistence: "保存回复与结束会话轮次",
     codex_result: "返回模型结果",
     codex_completed: "Codex 执行完成",
     codex_cancelled: "Codex 执行取消",
