@@ -183,6 +183,10 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
                 throw new InvalidOperationException(result.TurnStatus == "interrupted" ? "Codex turn was interrupted." : NormalizeFailureMessage(result.ErrorMessage, model.Definition));
             }
 
+            if (request.PromptSuggestions && !canvasCommand && request.Goal == null && request.ConversationContext != null &&
+                result.ThreadId is { Length: > 0 } sampleThreadId && result.ActiveTurnId is { Length: > 0 } sampleTurnId)
+                request.PromptSuggestionTarget = new(workspacePath, sampleThreadId, sampleTurnId);
+
             var modificationStatus = result.CompletedFiles.Count > 0 ? "completed_changed" : "completed_no_change";
             var answer = result.Answer.ToString().Trim();
             if (!canvasCommand && answer.Length == 0)
@@ -917,6 +921,7 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
         {
             state.ActiveTurn = false;
             var turn = parameters.TryGetProperty("turn", out var valueTurn) ? valueTurn : default;
+            state.ActiveTurnId = ReadString(turn, "id") ?? state.ActiveTurnId;
             state.TurnStatus = ReadString(turn, "status") ?? "failed";
             state.ErrorMessage = turn.TryGetProperty("error", out var error) ? ReadString(error, "message") : null;
             return true;
@@ -1268,6 +1273,7 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
                 await SendAsync(_process, new { method = resumedThread is null ? "thread/start" : "thread/resume", id = threadRequestId, @params = threadParameters }, executionToken);
                 var threadResponse = await ReadResponseAsync(_stdout, threadRequestId, state, onEvent, _turnIdleTimeout, executionToken);
                 var threadId = ReadRequiredString(threadResponse, "thread", "id");
+                state.ThreadId = threadId;
                 if (resumedThread is not null && resumedThread != threadId) throw new InvalidOperationException("原生会话恢复返回了不同绑定，未继续执行。");
                 conversation?.SaveThread(binding, threadId);
 
@@ -1331,6 +1337,7 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
         public Func<JsonElement, Task>? GoalUpdated { get; set; }
         public bool ActiveTurn { get; set; }
         public string? ActiveTurnId { get; set; }
+        public string? ThreadId { get; set; }
 
         public StringBuilder Answer { get; } = new();
         public HashSet<string> CompletedFiles { get; } = new(StringComparer.OrdinalIgnoreCase);

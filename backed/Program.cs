@@ -205,6 +205,8 @@ builder.Services.AddSingleton<IProjectAgentMarkdownIndexContextService, ProjectA
 builder.Services.AddSingleton<IImageOcrService, ImageOcrService>();
 builder.Services.AddSingleton<CodexChatService>();
 builder.Services.AddSingleton<ICodexChatService>(services => services.GetRequiredService<CodexChatService>());
+builder.Services.AddSingleton<IChatPromptSampler>(services => services.GetRequiredService<CodexChatService>());
+builder.Services.AddSingleton<ChatPromptSuggestionService>();
 builder.Services.AddSingleton<IChatGoalControl>(services => services.GetRequiredService<CodexChatService>());
 builder.Services.AddSingleton<IDshChatService, DshChatService>();
 builder.Services.AddSingleton<IUsageStatisticsService, UsageStatisticsService>();

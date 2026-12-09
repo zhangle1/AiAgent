@@ -39,7 +39,7 @@ public sealed class ChatCommandStore(ISqlSugarClient database)
     public static string Fingerprint(ChatCompleteRequest request)
     {
         var json = JsonSerializer.SerializeToNode(request, JsonOptions)!.AsObject();
-        foreach (var key in new[] { "command_id", "recover_only", "client_runtime_id", "trace_id", "debug_trace" }) json.Remove(key);
+        foreach (var key in new[] { "command_id", "recover_only", "client_runtime_id", "trace_id", "debug_trace", "prompt_suggestions" }) json.Remove(key);
         return Hash(json.ToJsonString());
     }
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));

@@ -67,6 +67,12 @@ Codex app-server 的排队轮次复用服务器保存的原生 thread，延续�
 
 `completed` 继续只用于原有整轮回答保存成功后的确认。前端不会把排队、挂起或追加确认合成为新的助手完成事件，也不会据此触发原型生成等完成后动作。
 
+### 提示词预测
+
+网页聊天可在输入框「+」菜单中开启提示词预测，开关保存在当前浏览器。使用 Codex 内置模型时，一轮回复成功保存后，空白输入框可显示下一条消息的建议。按 Tab、右方向键或点击「采用建议」将文字填入草稿，发送仍需用户操作。开始输入、切换会话或打开输入菜单时会撤下建议。
+
+前端发送可选字段 `prompt_suggestions`，收到含可用标记的 `completed` 后才请求 `POST /api/v1/chat/sessions/{sessionId}/prompt-suggestion`。请求只携带 `assistant_message_id`。后端复核会话归属、项目权限和最新消息，并通过独立的只读 app-server 对该轮调用 `thread/sample`，单次上限 15 秒。预测会额外调用一次模型。到达并发上限、旧 Codex 不支持采样或结果已过期时，输入框照常使用。功能无需数据库迁移。
+
 - `GET /api/v1/chat/sessions/{sessionId}/deliveries`：返回本人可见的排队／活动／待确认项，包含命令编号、文本预览、位置、状态和 `queue_held`。新建但尚未建立的会话、他人或已删除会话返回空列表。
 - 原有 `POST /api/v1/chat/commands/{commandId}/cancel?session_id=...`：同时支持取消队列项或停止活动投递，保留原普通命令取消兼容行为。
 

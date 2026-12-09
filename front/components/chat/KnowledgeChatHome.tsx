@@ -12,6 +12,7 @@ import { ChatCollaborationDialog } from "@/components/chat/ChatCollaborationDial
 import { formatOntologyContext, ontologyApi } from "@/lib/ontology-api";
 import type { OntologyAttachment, OntologyModel, OntologySummary } from "@/lib/ontology-types";
 import { ChatComposerMenu } from "@/components/chat/ChatComposerMenu";
+import { useChatPromptSuggestion } from "@/components/chat/useChatPromptSuggestion";
 import { ChatDrawingDialog } from "@/components/chat/ChatDrawingDialog";
 import { ChatMessageNavigation } from "@/components/chat/ChatMessageNavigation";
 import type { ChatGoalRequest } from "@/lib/chat-goal-types";
@@ -494,6 +495,17 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   const projections = useMemo(() => new WeakMap<ChatStreamEvent, StreamProjection>(), [t]);
   const displayMessages = useMemo(() => mergeStreamMessages(messages, sessionStreams, t, projections), [messages, sessionStreams, t, projections]);
   const sending = sessionStreams.some((stream) => stream.status === "streaming" && !stream.deliveryState);
+  const supportsPromptSuggestions = !embedded && selectedAgentId === "codex" && Boolean(currentCodexModel && !currentCodexModel.profile_name);
+  const promptSuggestions = useChatPromptSuggestion({
+    sessionId: activeSessionId,
+    projectId: effectiveProjectId,
+    scope: JSON.stringify([activeSessionId, effectiveProjectId, requestedNewSessionKey, selectedAgentId, currentCodexModel?.id]),
+    supported: supportsPromptSuggestions,
+    blocked: Boolean(input || goalRequest || selectedSkills.length || visualizationType || designMode || ontologyAttachment ||
+      databaseOntology || imageAttachments.length || documentAttachments.length || uploadingImages || uploadingFiles ||
+      skillMenuOpen || slashProjectCommand || composerMenuAnchor || collaborationOpen || openDrawingScope),
+    busy: sending,
+  });
   const watchedCommandId = observedCanvasDelivery?.command_id;
   const watchedSessionId = observedCanvasDelivery?.session_id;
   const watchedAgent = observedCanvasDelivery?.agent;
@@ -871,6 +883,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   }
 
   function handleComposerChange(value: string, cursor: number) {
+    if (value) promptSuggestions.dismiss();
     slashMenuDismissedRef.current = false;
     setSkillMenuDismissed(false); setSkillActiveIndex(0);
     setInput(value);
@@ -893,7 +906,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   }
 
   function handleComposerKeyDown(event: React.KeyboardEvent<HTMLDivElement>, cursor: number) {
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (showOntologyCommand && event.key === "Escape") { event.preventDefault(); dismissSkillMenu(); return; }
     if (showOntologyCommand && (event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
       event.preventDefault();
@@ -912,7 +925,15 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
         return;
       }
     }
-    if (!event.nativeEvent.isComposing && event.key === "Backspace") {
+    if (promptSuggestions.suggestion && !skillMenuOpen && !slashProjectCommand) {
+      if (event.key === "Escape") { event.preventDefault(); promptSuggestions.dismiss(); return; }
+      if ((event.key === "Tab" || event.key === "ArrowRight") && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey) {
+        event.preventDefault();
+        acceptPromptSuggestion(event.currentTarget);
+        return;
+      }
+    }
+    if (event.key === "Backspace") {
       const removable = inlineReferenceBeforeCursor(input, cursor);
       if (removable) {
         event.preventDefault();
@@ -1041,6 +1062,17 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
       composer.focus();
       setInlineComposerSelection(composer, cursor);
     });
+  }
+
+  function acceptPromptSuggestion(source: HTMLElement) {
+    const suggestion = promptSuggestions.suggestion;
+    if (!suggestion || input) return;
+    const editor = source instanceof HTMLDivElement && source.isContentEditable ? source
+      : Array.from(source.closest("form")?.querySelectorAll<HTMLDivElement>("[contenteditable=true]") ?? [])
+          .find(element => element.getClientRects().length > 0);
+    if (editor) activeComposerRef.current = editor;
+    handleComposerChange(suggestion, suggestion.length);
+    focusComposerAt(suggestion.length);
   }
 
   function prefillAgentMarkdownPrompt(prompt: string) {
@@ -1178,8 +1210,10 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
 
     try {
       const goalForTurn = selectedAgentId === "codex" && !currentCodexModel?.profile_name ? goalRequest : undefined;
+      promptSuggestions.dismiss();
       const streamId = startStream({
         delivery_intent: !embedded && !goalForTurn ? deliveryIntent : undefined,
+        prompt_suggestions: supportsPromptSuggestions && promptSuggestions.enabled && !goalForTurn ? true : undefined,
         goal: goalForTurn,
         session_id: sessionId,
         message: outboundMessage,
@@ -1754,14 +1788,22 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
               {skillMenuOpen && <ChatSkillPicker anchor={activeComposerRef.current} selectedIds={selectedSkills.map(skill => skill.id)} onDismiss={dismissSkillMenu} previewOpen={Boolean(previewSkill)} goalOption={showGoalOption ? { selected: Boolean(goalRequest), disabledReason: goalDisabledReason, onSelect: selectGoalCommand } : undefined} onProjects={openSkillProjectSearch} items={skillOptions} activeIndex={skillActiveIndex} onActiveIndexChange={setSkillActiveIndex} onSelect={skill => selectChatSkill(skill, true)} onPreview={setPreviewSkill} />}
               {designMode && <button type="button" className="rounded bg-violet-50 px-2 py-1 text-xs text-violet-700" onClick={() => setDesignMode(false)}>设计模式 · 点击退出</button>}
               {collaborationOpen && !embedded && <ChatCollaborationDialog projects={codeProjects} initialProjectId={effectiveProjectId} onClose={() => setCollaborationOpen(false)} onInsert={prompt => { setInput(current => current.trim() ? `${current}\n\n${prompt}` : prompt); setCollaborationOpen(false); requestAnimationFrame(() => activeComposerRef.current?.focus()); }} />}
-              {composerMenuAnchor && <ChatComposerMenu onCollaboration={embedded ? undefined : () => { setComposerMenuAnchor(null); setCollaborationOpen(true); }} anchor={composerMenuAnchor} onClose={() => setComposerMenuAnchor(null)} onDrawing={embedded ? undefined : () => { setComposerMenuAnchor(null); setOpenDrawingScope(drawingScope); }} onDesign={embedded ? undefined : () => { setDesignMode(value => !value); setComposerMenuAnchor(null); openInspector("prototype"); }} designMode={designMode} filesEnabled={selectedAgentId === "codex"} onFiles={() => { setComposerMenuAnchor(null); fileInputRef.current?.click(); }} onSkills={embedded ? undefined : () => { openSkillPicker(composerMenuAnchor); setComposerMenuAnchor(null); }} onGoal={embedded ? undefined : () => { setComposerMenuAnchor(null); activeComposerRef.current?.focus(); setGoalActivation(value => value + 1); }} goalDisabledReason={goalDisabledReason} onVisualization={embedded ? undefined : () => { setComposerMenuAnchor(null); setVisualizationActivation(value => value + 1); }} />}
+              {composerMenuAnchor && <ChatComposerMenu onCollaboration={embedded ? undefined : () => { setComposerMenuAnchor(null); setCollaborationOpen(true); }} anchor={composerMenuAnchor} onClose={() => setComposerMenuAnchor(null)} onDrawing={embedded ? undefined : () => { setComposerMenuAnchor(null); setOpenDrawingScope(drawingScope); }} onDesign={embedded ? undefined : () => { setDesignMode(value => !value); setComposerMenuAnchor(null); openInspector("prototype"); }} designMode={designMode} filesEnabled={selectedAgentId === "codex"} onFiles={() => { setComposerMenuAnchor(null); fileInputRef.current?.click(); }} onSkills={embedded ? undefined : () => { openSkillPicker(composerMenuAnchor); setComposerMenuAnchor(null); }} onGoal={embedded ? undefined : () => { setComposerMenuAnchor(null); activeComposerRef.current?.focus(); setGoalActivation(value => value + 1); }} goalDisabledReason={goalDisabledReason} onVisualization={embedded ? undefined : () => { setComposerMenuAnchor(null); setVisualizationActivation(value => value + 1); }}
+                promptSuggestionsEnabled={promptSuggestions.enabled}
+                onTogglePromptSuggestions={embedded ? undefined : () => {
+                  promptSuggestions.toggle();
+                  setComposerMenuAnchor(null);
+                  activeComposerRef.current?.focus();
+                }}
+              />}
               {previewSkill && createPortal(<ChatSkillPreview skill={previewSkill} onClose={() => setPreviewSkill(null)} />, document.body)}
               {slashProjectCommand && !skillMenuOpen && (slashProjectCommand.kind === "documents" ? <MarkdownDocumentSlashMenu items={markdownDocumentOptions} loading={markdownDocumentLoading} hasProject={Boolean(selectedProjectId)} activeIndex={activeProjectReferenceIndex} onActiveIndexChange={setActiveProjectReferenceIndex} onSelect={insertMarkdownDocumentReference} /> : slashProjectCommand.kind === "prototypes" ? <PrototypeReferenceSlashMenu items={prototypeReferenceOptions} activeIndex={activeProjectReferenceIndex} onActiveIndexChange={setActiveProjectReferenceIndex} onSelect={insertPrototypeReference} /> : <ProjectReferenceSlashMenu items={projectReferenceOptions} loading={projectReferenceLoading} showDocumentCategory={slashProjectCommand.query.length === 0} activeIndex={activeProjectReferenceIndex} onActiveIndexChange={setActiveProjectReferenceIndex} onOpenDocuments={openMarkdownDocumentSearch} onSelect={insertProjectReference} />)}
               {!embedded && <>
                 {sending && latestSessionStream?.deliveryState === "steered" && <p role="status" className="mb-2 text-xs text-blue-700">追加指令已投递给当前任务，等待 Agent 处理。</p>}
                 {sending && canFollowUp && <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-slate-500"><label className="inline-flex items-center gap-2">继续投递<select aria-label="消息投递方式" value={deliveryIntent} onChange={event => setDeliveryIntent(event.target.value as typeof deliveryIntent)} className="rounded-md border border-slate-200 bg-white px-2 py-1 text-slate-700"><option value="queue">排队继续</option><option value="steer">追加当前任务</option><option value="auto">自动选择</option></select></label><span>停止或失败后，后续消息会暂停保留。</span><button type="submit" disabled={!canSubmitComposer} className="ml-auto rounded-lg bg-blue-600 px-3 py-1.5 text-white disabled:opacity-40">{deliveryIntent === "steer" ? "追加指令" : "投递消息"}</button></div>}
               </>}
-              <InlineReferenceComposer value={input} cursor={composerCursor} placeholder="发消息或按住说话" className="min-h-[56px] w-full px-1 py-2 text-[14px] leading-6 lg:hidden" onValueChange={handleComposerChange} onCursorChange={handleComposerCursorChange} onFocus={handleComposerFocus} onKeyDown={handleComposerKeyDown} onRemove={removeInlineReference} onOpenDocument={openProjectMarkdownDocument} />
+              <InlineReferenceComposer value={input} cursor={composerCursor} placeholder="发消息或按住说话" className="min-h-[56px] w-full px-1 py-2 text-[14px] leading-6 lg:hidden" onValueChange={handleComposerChange} onCursorChange={handleComposerCursorChange} onFocus={handleComposerFocus} onKeyDown={handleComposerKeyDown} onRemove={removeInlineReference} onOpenDocument={openProjectMarkdownDocument} suggestion={promptSuggestions.suggestion} onCompositionStart={promptSuggestions.dismiss} />
+              {promptSuggestions.suggestion && <button type="button" aria-label={`采用建议：${promptSuggestions.suggestion}`} onClick={event => acceptPromptSuggestion(event.currentTarget)} className="mb-1 min-h-8 rounded-md px-2 text-xs text-blue-700 hover:bg-blue-50 lg:hidden">采用建议</button>}
               <div className="flex items-center gap-1 border-t border-slate-100 pt-2 lg:hidden">
                 <button type="button" onClick={event => openComposerMenu(event.currentTarget)} aria-haspopup="menu" aria-expanded={Boolean(composerMenuAnchor)} disabled={sending || uploadingImages || uploadingFiles} title="添加文件、技能、目标或可视化" className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-slate-600 hover:bg-slate-100 disabled:opacity-40" aria-label="添加到聊天">
                   {uploadingImages || uploadingFiles ? <Loader2 size={17} className="animate-spin" /> : <Plus size={20} />}
@@ -1797,7 +1839,8 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
                   </label>
                 </div>
               )}
-              <InlineReferenceComposer value={input} cursor={composerCursor} placeholder={t("chat.placeholderShort")} className="hidden min-h-[56px] px-1 pt-1 text-[14px] leading-6 lg:block" onValueChange={handleComposerChange} onCursorChange={handleComposerCursorChange} onFocus={handleComposerFocus} onKeyDown={handleComposerKeyDown} onRemove={removeInlineReference} onOpenDocument={openProjectMarkdownDocument} />
+              <InlineReferenceComposer value={input} cursor={composerCursor} placeholder={t("chat.placeholderShort")} className="hidden min-h-[56px] px-1 pt-1 text-[14px] leading-6 lg:block" onValueChange={handleComposerChange} onCursorChange={handleComposerCursorChange} onFocus={handleComposerFocus} onKeyDown={handleComposerKeyDown} onRemove={removeInlineReference} onOpenDocument={openProjectMarkdownDocument} suggestion={promptSuggestions.suggestion} onCompositionStart={promptSuggestions.dismiss} />
+              {promptSuggestions.suggestion && <button type="button" aria-label={`采用建议：${promptSuggestions.suggestion}`} onClick={event => acceptPromptSuggestion(event.currentTarget)} className="mb-1 hidden items-center gap-2 rounded-md px-2 py-1 text-xs text-blue-700 hover:bg-blue-50 lg:inline-flex">采用建议 <kbd className="rounded border border-blue-200 px-1 font-sans text-[10px]">Tab</kbd></button>}
               <div className="hidden items-center justify-between gap-3 border-t border-slate-100 pt-2.5 lg:flex">
                 <div ref={contextPickerRef} className="flex min-w-0 items-center gap-2">
                   <input
@@ -2311,7 +2354,17 @@ function CodexExecutionPermissionControl({ mode, onChange, mobile = false }: { m
   );
 }
 
-function InlineReferenceComposer({ value, cursor, placeholder, className, onValueChange, onCursorChange, onFocus, onKeyDown, onRemove, onOpenDocument }: { value: string; cursor: number; placeholder: string; className: string; onValueChange: (value: string, cursor: number) => void; onCursorChange: (cursor: number) => void; onFocus: (element: HTMLDivElement, cursor: number) => void; onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>, cursor: number) => void; onRemove: (token: string) => void; onOpenDocument: (reference: string) => void }) {
+function InlineReferenceComposer({ value, cursor, placeholder, className, onValueChange, onCursorChange, onFocus, onKeyDown, onRemove, onOpenDocument, suggestion, onCompositionStart }: {
+  value: string; cursor: number; placeholder: string; className: string;
+  onValueChange: (value: string, cursor: number) => void;
+  onCursorChange: (cursor: number) => void;
+  onFocus: (element: HTMLDivElement, cursor: number) => void;
+  onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>, cursor: number) => void;
+  onRemove: (token: string) => void;
+  onOpenDocument: (reference: string) => void;
+  suggestion: string | null;
+  onCompositionStart: () => void;
+}) {
   const editorRef = useRef<HTMLDivElement | null>(null);
   const compositionRef = useRef(false);
   useLayoutEffect(() => {
@@ -2339,9 +2392,11 @@ function InlineReferenceComposer({ value, cursor, placeholder, className, onValu
       role="textbox"
       aria-multiline="true"
       aria-label="聊天输入，输入斜杠可引用项目"
-      data-placeholder={placeholder}
+      aria-keyshortcuts={suggestion ? "Tab ArrowRight" : undefined}
+      data-placeholder={suggestion ?? placeholder}
       onCompositionStart={() => {
         compositionRef.current = true;
+        onCompositionStart();
       }}
       onCompositionEnd={(event) => {
         compositionRef.current = false;
@@ -2359,6 +2414,7 @@ function InlineReferenceComposer({ value, cursor, placeholder, className, onValu
       onFocus={(event) => onFocus(event.currentTarget, inlineComposerCursor(event.currentTarget))}
       onSelect={(event) => onCursorChange(inlineComposerCursor(event.currentTarget))}
       onKeyDown={(event) => {
+        if (compositionRef.current) return;
         const documentReference = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-inline-reference-open]")?.dataset.inlineReferenceOpen : undefined;
         if (documentReference && (event.key === "Enter" || event.key === " ")) {
           event.preventDefault();

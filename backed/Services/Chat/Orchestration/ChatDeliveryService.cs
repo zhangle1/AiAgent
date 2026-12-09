@@ -434,7 +434,7 @@ public sealed class ChatDeliveryService(ISqlSugarClient database, IChatSessionSe
     private static string Fingerprint(ChatCompleteRequest request)
     {
         var copy = JsonSerializer.SerializeToNode(request, Json)!.AsObject();
-        foreach (var key in new[] { "command_id", "recover_only", "resume_queued", "client_runtime_id", "trace_id", "debug_trace" }) copy.Remove(key);
+        foreach (var key in new[] { "command_id", "recover_only", "resume_queued", "client_runtime_id", "trace_id", "debug_trace", "prompt_suggestions" }) copy.Remove(key);
         return MarkdownHash(copy.ToJsonString());
     }
     private static string MarkdownHash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));

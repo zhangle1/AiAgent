@@ -104,6 +104,16 @@ public sealed class ChatAppService : IDynamicApiController
         });
     }
 
+    [HttpPost("sessions/{sessionId}/prompt-suggestion")]
+    public Task<ActionResult<ChatPromptSuggestionResponse>> SuggestPrompt([FromRoute] string sessionId,
+        [FromBody] ChatPromptSuggestionRequest request, CancellationToken cancellationToken)
+    {
+        var context = _httpContextAccessor.HttpContext!;
+        context.Response.Headers.CacheControl = "no-store";
+        return ReadBootstrapAsync((user, token) => context.RequestServices.GetRequiredService<ChatPromptSuggestionService>()
+            .SuggestAsync(user, sessionId, request.AssistantMessageId, token), cancellationToken);
+    }
+
     [HttpPost("attachments/images")]
     [Consumes("multipart/form-data")]
     public async Task<ActionResult<ChatImageAttachmentDto>> UploadImage(IFormFile? file, CancellationToken cancellationToken)

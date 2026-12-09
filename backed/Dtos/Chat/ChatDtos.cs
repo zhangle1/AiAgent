@@ -9,6 +9,8 @@ namespace AiAgent.Backend.Dtos.Chat;
 public sealed class ChatCompleteRequest
 {
     [JsonIgnore] internal long? SavedAssistantMessageId { get; set; }
+    [JsonPropertyName("prompt_suggestions")] public bool PromptSuggestions { get; set; }
+    [JsonIgnore] internal Services.Chat.CodexPromptSuggestionTarget? PromptSuggestionTarget { get; set; }
     [JsonPropertyName("delivery_intent")] public string? DeliveryIntent { get; set; }
     [JsonPropertyName("resume_queued")] public bool ResumeQueued { get; set; }
     [JsonIgnore] internal bool CanvasQueuedRecovery { get; set; }
@@ -250,6 +252,10 @@ public sealed class ChatCompleteRequest
     [JsonIgnore]
     public List<ResolvedChatMarkdownDocumentReference> ResolvedMarkdownDocumentReferences { get; set; } = [];
 }
+
+public sealed record ChatPromptSuggestionRequest([property: JsonPropertyName("assistant_message_id")] long AssistantMessageId);
+
+public sealed record ChatPromptSuggestionResponse([property: JsonPropertyName("suggestion")] string? Suggestion);
 
 public sealed class ChatProjectReferenceRequest
 {

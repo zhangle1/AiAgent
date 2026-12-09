@@ -7,7 +7,8 @@ namespace AiAgent.Backend.Services.Chat.Orchestration;
 
 internal sealed class ChatTurnExecutor(IChatOrchestrator orchestrator, ChatTurnPreparation preparation,
     ChatRunFinalizer finalizer, IMemoryService memory, IChatDebugTraceStore debugTraceStore,
-    ILogger<ChatTurnExecutor> logger, ChatCommandStore commands, ChatDeliveryService? deliveries = null)
+    ILogger<ChatTurnExecutor> logger, ChatCommandStore commands, ChatDeliveryService? deliveries = null,
+    ChatPromptSuggestionService? promptSuggestions = null)
 {
     public async Task<ChatCompleteResponse> CompleteAsync(ChatCompleteRequest request,
         Func<CancellationToken, Task<AuthenticatedUser>> authenticate, CancellationToken cancellationToken)
@@ -132,7 +133,11 @@ internal sealed class ChatTurnExecutor(IChatOrchestrator orchestrator, ChatTurnP
             await TraceAsync(trace?.Complete("request_completed"), cancellationToken);
             await debugTraceStore.SaveAsync(user, request.SessionId, trace, CancellationToken.None);
             var completed = new AgentStreamEvent { Type = "completed" };
-            if (request.SavedAssistantMessageId is long messageId) completed.Metadata["assistant_message_id"] = messageId;
+            if (request.SavedAssistantMessageId is long messageId)
+            {
+                completed.Metadata["assistant_message_id"] = messageId;
+                if (promptSuggestions?.Remember(request, user, messageId) == true) completed.Metadata["prompt_suggestion_available"] = true;
+            }
             await Emit(completed, cancellationToken);
             if (delivery is not null) delivery.Succeeded = true;
         }

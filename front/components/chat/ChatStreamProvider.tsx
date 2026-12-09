@@ -229,7 +229,14 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
       // "done" 携带服务端聚合后的完整回答；流式 content 仅用于界面实时展示，不能作为原型文件的主来源。
       const content = [...contentEvents].reverse().find((event) => (event.type === "done" || event.type === "completed") && event.content?.trim())?.content
         ?? contentEvents.filter((event) => event.type === "content").map((event) => event.content ?? "").join("");
-      window.dispatchEvent(new CustomEvent("aiagent:chat-stream-complete", { detail: { sessionId, streamId, commandId: request.command_id, projectId: request.code_project_id, content } }));
+      const finalMetadata = request.prompt_suggestions && !request.recover_only
+        ? [...contentEvents].reverse().find(event => event.type === "completed")?.metadata
+        : undefined;
+      const assistantMessageId = finalMetadata?.assistant_message_id;
+      const promptSuggestionMessageId = finalMetadata?.prompt_suggestion_available === true &&
+        typeof assistantMessageId === "number" && Number.isSafeInteger(assistantMessageId) && assistantMessageId > 0
+        ? assistantMessageId : undefined;
+      window.dispatchEvent(new CustomEvent("aiagent:chat-stream-complete", { detail: { sessionId, streamId, commandId: request.command_id, projectId: request.code_project_id, content, promptSuggestionMessageId } }));
       window.dispatchEvent(new Event("aiagent:chat-session-messages-updated"));
     }).catch((error) => {
       flushUpdates();

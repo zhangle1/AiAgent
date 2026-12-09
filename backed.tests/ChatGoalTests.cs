@@ -270,6 +270,8 @@ require('readline').createInterface({input:process.stdin}).on('line', line => {
  switch(r.method) {
  case 'initialize': result({}); break;
  case 'thread/start': case 'thread/resume': result({thread:{id:'persistent-thread'}}); break;
+ case 'thread/sample':
+   result({sourceTurnId:mode()==='sample-stale'?'t0':p.expectedTurnId,text:'请补充一段示例。'}); break;
  case 'thread/goal/set':
    if(mode()==='unsupported') {send({id:r.id,error:{message:'Method not found'}}); break;}
    goal = {objective:p.objective || 'outcome',status:p.status,tokensUsed:11,timeUsedSeconds:1}; result({goal}); break;
