@@ -21,6 +21,7 @@ new Function("require", "module", "exports", source)((name) => {
   if (name === "@/lib/knowledge-api") return knowledge;
   if (name === "@/lib/chat-runtime") return { runtimeTestFromHref: () => null };
   if (name === "@/components/chat/ChatDocumentCard") return { ChatDocumentCard: "DocumentCard" };
+  if (name === "react") return { useMemo: (create) => create() };
   if (name === "react/jsx-runtime") return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
   if (name === "react-markdown") return { defaultUrlTransform: (url) => /^[a-z]:/i.test(url) ? "" : url };
   return {};

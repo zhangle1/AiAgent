@@ -17,7 +17,7 @@ import { ChatMessageNavigation } from "@/components/chat/ChatMessageNavigation";
 import type { ChatGoalRequest } from "@/lib/chat-goal-types";
 import { getChatClipboardFiles, isChatImageFile } from "@/lib/chat-clipboard";
 
-import { memo, type FormEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type FormEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -35,7 +35,7 @@ import { ChatRuntimeToolbar } from "@/components/chat/ChatRuntimeToolbar";
 import { ClientScanDialog } from "@/components/chat/ClientScanDialog";
 import { getSettings } from "@/lib/api";
 import { getKnowledgeBases, getKnowledgeResourceTree, scopedKnowledgeChapterReferences, type KnowledgeChapterReference } from "@/lib/knowledge-api";
-import { getChatProjectReferences, getCodeProjects, getProjectMarkdownDocuments, resolveProjectDocumentReference } from "@/lib/code-repository-api";
+import { getChatProjectReferences, getCodeProjects, getProjectMarkdownDocuments, resolveProjectCodeFileReference, resolveProjectDocumentReference } from "@/lib/code-repository-api";
 import { getProjectTaskChatHandoff } from "@/lib/project-task-api";
 import { activeModel, activeProfile, type Catalog, type CatalogModel } from "@/lib/settings-types";
 import type { TranslationKey } from "@/i18n/dictionaries";
@@ -1479,22 +1479,37 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
     } catch (error) { setError(error instanceof Error ? error.message : "无法确认停止请求。"); }
   }
 
-  function openInspector(tab: InspectorTab) {
-    setInspectorRequestToken((value) => value + 1);
-    setRequestedInspectorTab(tab);
-    setRightPanelOpen(true);
-  }
-
-  function openCodeFile(reference: ChatCodeFileReference) {
-    setFileReference(reference);
-    openInspector("file");
-  }
-
   const documentOpenScope = useRef("");
   const documentOpenSequence = useRef(0);
   documentOpenScope.current = `${selectedProjectId}:${activeSessionId}`;
 
+  const openInspector = useCallback((tab: InspectorTab) => {
+    setInspectorRequestToken((value) => value + 1);
+    setRequestedInspectorTab(tab);
+    setRightPanelOpen(true);
+  }, []);
+
+  const openCodeFile = useCallback((reference: ChatCodeFileReference) => {
+    ++documentOpenSequence.current;
+    setFileReference(reference);
+    openInspector("file");
+  }, [openInspector]);
+
+  const openCodeFileReference = useCallback(async (reference: string) => {
+    if (!selectedProjectId) return;
+    const scope = documentOpenScope.current;
+    const sequence = ++documentOpenSequence.current;
+    try {
+      const resolved = await resolveProjectCodeFileReference(selectedProjectId, reference);
+      if (documentOpenScope.current !== scope || documentOpenSequence.current !== sequence) return;
+      openCodeFile({ repositoryName: resolved.repository_name, filePath: resolved.file_path, line: resolved.line ?? undefined });
+    } catch (error) {
+      if (documentOpenScope.current === scope && documentOpenSequence.current === sequence) throw error;
+    }
+  }, [selectedProjectId, openCodeFile]);
+
   useLayoutEffect(() => {
+    ++documentOpenSequence.current;
     setRequestedDocumentAttachment(null);
     setRequestedMarkdownDocument(null);
     setRequestedKnowledgeChapter(null);
@@ -1627,6 +1642,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
                         : undefined
                     }
                     onOpenCodeFile={openCodeFile}
+                    onOpenCodeFileReference={openCodeFileReference}
                     onOpenProjectMarkdownDocument={openProjectMarkdownDocument}
                     onOpenKnowledgeChapter={openKnowledgeChapter}
                     scopedKnowledgeChapters={message.role === "assistant" ? scopedKnowledgeChapters : undefined}
@@ -2918,7 +2934,7 @@ function copyPlainText(value: string) {
   return navigator.clipboard?.writeText(plainText);
 }
 
-const MessageBubble = memo(function MessageBubble({ message, onRetry, onDismissFailure, onOpenCodeFile, onOpenProjectMarkdownDocument, onOpenKnowledgeChapter, scopedKnowledgeChapters, onPreviewImage, projectId, showDebugTrace, onOpenDiagnostics, onOpenPrototype }: { onOpenPrototype: (output: ChatPrototypeOutput) => void; message: ChatMessage; onRetry?: () => void; onDismissFailure?: () => void; onOpenCodeFile: (reference: ChatCodeFileReference) => void; onOpenProjectMarkdownDocument: (fileName: string) => void; onOpenKnowledgeChapter: (chapter: KnowledgeChapterReference) => void; scopedKnowledgeChapters?: ReadonlyMap<string, KnowledgeChapterReference | null>; onPreviewImage: (attachment: ChatImagePreview) => void; projectId: number | null; showDebugTrace: boolean; onOpenDiagnostics: () => void }) {
+const MessageBubble = memo(function MessageBubble({ message, onRetry, onDismissFailure, onOpenCodeFile, onOpenCodeFileReference, onOpenProjectMarkdownDocument, onOpenKnowledgeChapter, scopedKnowledgeChapters, onPreviewImage, projectId, showDebugTrace, onOpenDiagnostics, onOpenPrototype }: { onOpenPrototype: (output: ChatPrototypeOutput) => void; message: ChatMessage; onRetry?: () => void; onDismissFailure?: () => void; onOpenCodeFile: (reference: ChatCodeFileReference) => void; onOpenCodeFileReference: (reference: string) => Promise<void>; onOpenProjectMarkdownDocument: (fileName: string) => void; onOpenKnowledgeChapter: (chapter: KnowledgeChapterReference) => void; scopedKnowledgeChapters?: ReadonlyMap<string, KnowledgeChapterReference | null>; onPreviewImage: (attachment: ChatImagePreview) => void; projectId: number | null; showDebugTrace: boolean; onOpenDiagnostics: () => void }) {
   const { t } = useI18n();
   const isUser = message.role === "user";
   const prototypeOutputs = useMemo(() => !isUser && (!message.status || message.status === "done") ? chatPrototypeOutputs([message]) : [], [isUser, message.content, message.status, message.id]);
@@ -3032,7 +3048,7 @@ const MessageBubble = memo(function MessageBubble({ message, onRetry, onDismissF
         ) : (
           <>
           {prototypeOutputs.map(output => <button key={output.id} type="button" onClick={() => onOpenPrototype(output)} className="mb-2 rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs text-violet-700">{output.name} · 预览与调整原型 / PSD</button>)}
-          <div ref={contentRef} onContextMenu={showSelectionCopyMenu} className="select-text rounded-2xl border border-[var(--border)] bg-white px-5 py-4 text-[14px] shadow-sm">{message.content ? <MarkdownMessage content={humanizeInlineReferenceTokens(message.content)} projectId={projectId} onOpenCodeFile={onOpenCodeFile} onOpenProjectMarkdownDocument={onOpenProjectMarkdownDocument} onOpenKnowledgeChapter={onOpenKnowledgeChapter} scopedKnowledgeChapters={scopedKnowledgeChapters} /> : <div className="text-zinc-400">{message.status === "stopped" ? "本次执行已由你停止。" : message.status === "error" ? "本次执行未完成，请查看运行日志后重试。" : t("chat.thinking")}</div>}</div>
+          <div ref={contentRef} onContextMenu={showSelectionCopyMenu} className="min-w-0 select-text rounded-2xl border border-[var(--border)] bg-white px-5 py-4 text-[14px] shadow-sm">{message.content ? <MarkdownMessage content={humanizeInlineReferenceTokens(message.content)} projectId={projectId} onOpenCodeFile={onOpenCodeFileReference} onOpenProjectMarkdownDocument={onOpenProjectMarkdownDocument} onOpenKnowledgeChapter={onOpenKnowledgeChapter} scopedKnowledgeChapters={scopedKnowledgeChapters} /> : <div className="text-zinc-400">{message.status === "stopped" ? "本次执行已由你停止。" : message.status === "error" ? "本次执行未完成，请查看运行日志后重试。" : t("chat.thinking")}</div>}</div>
           </>
         )}
         {!isUser && (showDebugTrace || message.status === "error") && message.debugTrace && message.debugTrace.length > 0 && <DebugTraceTimeline events={message.debugTrace} />}

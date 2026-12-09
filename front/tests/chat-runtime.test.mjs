@@ -20,7 +20,9 @@ test("Markdown preserves runtime URL and renders a new-window test card", () => 
   }).outputText;
   new Function("require", "exports", compiled)((name) => {
     if (name === "@/lib/chat-runtime") return exports;
-    if (name === "react" || name === "react/jsx-runtime") return require(name);
+    if (name === "@/lib/chat-packaging") return { localZipReference: () => null, packageDownloadFromHref: () => null };
+    if (name === "react") return { useMemo: (create) => create() };
+    if (name === "react/jsx-runtime") return require(name);
     if (name === "react-markdown") return { default: "markdown", defaultUrlTransform: url => url };
     return {};
   }, component);

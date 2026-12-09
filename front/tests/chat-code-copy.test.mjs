@@ -14,7 +14,7 @@ function renderCode(children) {
   const module = { exports: {} };
   new Function("require", "module", "exports", source)((name) => {
     if (name === "react/jsx-runtime") return jsxRuntime;
-    if (name === "react") return { ...React, useState: (initial) => {
+    if (name === "react") return { ...React, useMemo: (create) => create(), useState: (initial) => {
       const index = states.length;
       states.push(initial);
       return [initial, (value) => { states[index] = value; }];

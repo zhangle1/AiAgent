@@ -61,7 +61,8 @@ test("Markdown renderer preserves package URLs and emits a download card", () =>
     if (name === "@/lib/chat-packaging") return module.exports;
     if (name === "@/lib/chat-runtime") return { runtimeTestFromHref: () => null };
     if (name === "@/components/chat/ChatPackageDownload") return { ChatPackageDownload: "PackageDownload" };
-    if (name === "react" || name === "react/jsx-runtime") return require(name);
+    if (name === "react") return { useMemo: (create) => create() };
+    if (name === "react/jsx-runtime") return require(name);
     if (name === "react-markdown") return { default: "markdown", defaultUrlTransform: (url) => url };
     return {};
   }, exports);

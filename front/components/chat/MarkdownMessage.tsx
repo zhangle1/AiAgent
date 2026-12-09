@@ -1,14 +1,15 @@
 "use client";
 
-import { isValidElement, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import { Check, Copy } from "lucide-react";
+import { isValidElement, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { Check, ChevronDown, ChevronUp, Copy, FileCode2, Files, Loader2, PanelRightOpen } from "lucide-react";
+import type { Element } from "hast";
+import type { Parent, Root, RootContent } from "mdast";
 import { ChatDocumentCard } from "@/components/chat/ChatDocumentCard";
 import { localZipReference, packageDownloadFromHref } from "@/lib/chat-packaging";
 import { ChatPackageDownload } from "@/components/chat/ChatPackageDownload";
 import { runtimeTestFromHref } from "@/lib/chat-runtime";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { resolveProjectCodeFileReference } from "@/lib/code-repository-api";
 import { knowledgeChapterFromHref, stagedKnowledgeChapter, type KnowledgeChapterReference } from "@/lib/knowledge-api";
 import { ArchitectureDiagram, architectureSourceFromPre } from "@/components/chat/visualization/ArchitectureDiagram";
 import { MermaidDiagram, mermaidSourceFromPre } from "@/components/chat/MermaidDiagram";
@@ -16,7 +17,7 @@ import { MermaidDiagram, mermaidSourceFromPre } from "@/components/chat/MermaidD
 type MarkdownMessageProps = {
   content: string;
   projectId?: number | null;
-  onOpenCodeFile?: (reference: { repositoryName: string; filePath: string; line?: number }) => void;
+  onOpenCodeFile?: (reference: string) => Promise<void>;
   onOpenProjectMarkdownDocument?: (fileName: string) => void;
   onOpenKnowledgeChapter?: (chapter: KnowledgeChapterReference) => void;
   scopedKnowledgeChapters?: ReadonlyMap<string, KnowledgeChapterReference | null>;
@@ -24,10 +25,11 @@ type MarkdownMessageProps = {
 
 type CodeReferenceCandidate = {
   reference: string;
+  label?: string;
 };
 
 const sourceFilePattern = /(?:^|[\\/])?[^\\/\s]+\.(?:cs|csproj|sln|slnf|ts|tsx|js|jsx|mjs|cjs|vue|kt|kts|py|java|go|rs|php|sql|json|xml|yml|yaml|md|markdown|html|htm|cshtml|razor|config|env)(?:(?::|#L)[1-9]\d{0,8})?$/i;
-const fileReferenceInText = /(?:[a-z]:)?(?:[^\s`[\](),]+[\\/])*[^\s`[\](),]+\.(?:cs|csproj|sln|slnf|ts|tsx|js|jsx|mjs|cjs|vue|kt|kts|py|java|go|rs|php|sql|json|jsonl|xml|yml|yaml|md|markdown|html|htm|txt|csv|pdf|docx?|xlsx?|pptx?|rtf|cshtml|razor|config|env)(?:(?::|#L)[1-9]\d{0,8})?/gi;
+const fileReferenceInText = /(?:[a-z]:)?(?:[^\s`[\](),，。；！？]+[\\/])*[^\s`[\](),，。；！？]+\.(?:cs|csproj|sln|slnf|ts|tsx|js|jsx|mjs|cjs|vue|kt|kts|py|java|go|rs|php|sql|json|jsonl|xml|yml|yaml|md|markdown|html|htm|txt|csv|pdf|docx?|xlsx?|pptx?|rtf|cshtml|razor|config|env)(?:#L[1-9]\d{0,8}(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:[1-9]\d{0,8}(?::\d+|-\d+(?::\d+)?)?)?(?![\w.])/gi;
 
 function domProps(props: Record<string, any>) {
   const { node, ...rest } = props;
@@ -40,6 +42,12 @@ function readChildrenText(children: ReactNode): string {
   if (Array.isArray(children)) return children.map(readChildrenText).join("");
   if (isValidElement<{ children?: ReactNode }>(children)) return readChildrenText(children.props.children);
   return "";
+}
+
+function fileListHeadingClass(children: ReactNode): string {
+  return /^(?:involved files|files involved|涉及文件|相关文件)[：:]?$/i.test(readChildrenText(children).trim())
+    ? "[&:has(+[data-code-reference-list])]:sr-only"
+    : "";
 }
 
 function CodeBlock({ children, ...props }: { children: ReactNode } & React.HTMLAttributes<HTMLPreElement>) {
@@ -149,7 +157,7 @@ function codeReferenceFromHref(href?: string): CodeReferenceCandidate | null {
 
 function codeReferenceFromText(value: string): CodeReferenceCandidate | null {
   const reference = normalizeCodeLocation(value.trim());
-  return !reference.includes("\n") && sourceFilePattern.test(reference) ? { reference } : null;
+  return !reference.includes("\n") && sourceFilePattern.test(reference) ? codeReferenceFromHref(reference) : null;
 }
 
 function documentDownloadReference(href: string | undefined, projectId?: number | null): string | null {
@@ -166,60 +174,167 @@ function markdownDocumentReferenceFromText(value: string): string | null {
   return !reference.includes("\n") && /\.(?:md|markdown|txt|csv|json|jsonl|xml|ya?ml|html?|pdf|docx?|xlsx?|pptx?|rtf)(?:(?::|#L)[1-9]\d{0,8})?$/i.test(reference) ? reference : null;
 }
 
-function linkifyAgentFileReferences(markdown: string): string {
-  return markdown.split(/(```[\s\S]*?```|`[^`]*`)/g).map((segment) => {
-    if (!segment || segment.startsWith("`")) return segment;
-    return segment.split("\n").map((line) => {
-      if (line.includes("](")) return line;
-      return line.replace(fileReferenceInText, (reference) => {
-        if (reference.includes("://")) return reference;
-        return `[${reference}](aiagent://code-file?path=${encodeURIComponent(reference)})`;
-      });
-    }).join("\n");
-  }).join("");
+function remarkAgentFileReferences() {
+  function visit(parent: Parent) {
+    parent.children = parent.children.flatMap((node): RootContent[] => {
+      if (node.type !== "text") {
+        if (node.type !== "link" && node.type !== "linkReference" && "children" in node) visit(node);
+        return [node];
+      }
+      const parts: RootContent[] = [];
+      let offset = 0;
+      for (const match of node.value.matchAll(fileReferenceInText)) {
+        const label = match[0];
+        const candidate = codeReferenceFromHref(label);
+        if (!candidate || label.includes("://")) continue;
+        const index = match.index ?? 0;
+        if (index > offset) parts.push({ type: "text", value: node.value.slice(offset, index) });
+        parts.push({ type: "link", url: `aiagent://code-file?path=${encodeURIComponent(candidate.reference)}`, children: [{ type: "text", value: label }] });
+        offset = index + label.length;
+      }
+      if (!parts.length) return [node];
+      if (offset < node.value.length) parts.push({ type: "text", value: node.value.slice(offset) });
+      return parts;
+    });
+  }
+  return (tree: Root) => visit(tree);
 }
 
-function OpenCodeReference({ candidate, projectId, onOpenCodeFile, children, className }: {
+function soleChildElement(node?: Element): Element | undefined {
+  const children = node?.children.filter(child => child.type !== "text" || child.value.trim()) ?? [];
+  return children.length === 1 && children[0].type === "element" ? children[0] : undefined;
+}
+
+function standaloneCodeReference(node?: Element): CodeReferenceCandidate | null {
+  const inner = soleChildElement(node);
+  const reference = inner?.tagName === "p" ? soleChildElement(inner) : inner;
+  if (reference?.tagName === "a" && typeof reference.properties.href === "string") {
+    const candidate = codeReferenceFromHref(reference.properties.href);
+    if (!candidate) return null;
+    const label = reference.children.map(child => child.type === "text" ? child.value : "").join("").trim();
+    return label && !codeReferenceFromHref(label) ? { ...candidate, label } : candidate;
+  }
+  if (reference?.tagName === "code" && reference.children.length === 1 && reference.children[0].type === "text") {
+    return codeReferenceFromText(reference.children[0].value);
+  }
+  return null;
+}
+
+function OpenCodeReference({ candidate, onOpenCodeFile, children, className, appearance }: {
   candidate: CodeReferenceCandidate;
-  projectId: number;
   onOpenCodeFile: NonNullable<MarkdownMessageProps["onOpenCodeFile"]>;
-  children: ReactNode;
-  className: string;
+  children?: ReactNode;
+  className?: string;
+  appearance?: "card" | "row";
 }) {
+  const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
   const open = async (event?: MouseEvent<HTMLElement>) => {
     // Do not turn a drag selection into an accidental request to open the file.
-    if (event && !window.getSelection()?.isCollapsed) return;
+    if (status === "loading" || (event && window.getSelection()?.isCollapsed === false)) return;
+    setStatus("loading");
     try {
-      const resolved = await resolveProjectCodeFileReference(projectId, candidate.reference);
-      onOpenCodeFile({
-        repositoryName: resolved.repository_name,
-        filePath: resolved.file_path,
-        line: resolved.line ?? undefined,
-      });
+      await onOpenCodeFile(candidate.reference);
+      setStatus("idle");
     } catch {
-      // The backend deliberately rejects unknown, ambiguous, or out-of-project paths.
+      setStatus("error");
     }
   };
 
+  const error = status === "error" && <span role="alert" className="mt-1 block break-words text-xs leading-5 text-rose-700">无法打开文件，请确认它仍在当前项目中。</span>;
+  if (appearance) {
+    const line = candidate.reference.match(/:([1-9]\d{0,8})$/)?.[1];
+    const path = candidate.reference.replace(/:[1-9]\d{0,8}$/, "").replace(/\\/g, "/");
+    const parts = path.split("/");
+    const name = parts.pop() || path;
+    const directory = `${parts.length > 3 ? "…/" : ""}${parts.slice(-3).join("/")}`;
+    const row = appearance === "row";
+    const details = [candidate.label, directory].filter(Boolean).join(" · ");
+    return <span className="block min-w-0" data-code-file-card={name}>
+      <button type="button" aria-label={`在右侧打开 ${name}${line ? `，第 ${line} 行` : ""}`} aria-busy={status === "loading"}
+        title={candidate.reference} onClick={(event) => void open(event)}
+        className={`group flex w-full min-w-0 items-center text-left transition hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 ${row ? "min-h-9 gap-2 px-3 py-1.5" : "gap-3 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2.5 hover:border-blue-300"}`}>
+        {!row && <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-blue-100/75 text-blue-700"><FileCode2 size={16} aria-hidden="true" /></span>}
+        {row ? <span className="flex min-w-0 flex-1 items-baseline gap-1.5 text-[13px] leading-5">
+          {directory && <span className="hidden max-w-[55%] shrink truncate text-slate-500 sm:inline">{directory}/</span>}
+          <span className="min-w-0 truncate font-medium text-slate-900">{name}</span>
+          {candidate.label && <span className="hidden min-w-0 truncate text-[11px] text-slate-500 sm:inline">{candidate.label}</span>}
+        </span> : <span className="min-w-0 flex-1">
+          <span className="block truncate text-[13px] font-semibold leading-5 text-slate-900">{name}</span>
+          {details && <span className="block truncate text-[11px] leading-4 text-slate-600">{details}</span>}
+        </span>}
+        {line && <span className="shrink-0 rounded-md border border-slate-200 bg-white px-1.5 text-[11px] leading-5 text-slate-600">第 {line} 行</span>}
+        {status === "loading" ? <Loader2 size={15} aria-hidden="true" className="shrink-0 animate-spin text-blue-600" /> : <PanelRightOpen size={15} aria-hidden="true" className="shrink-0 text-slate-500 group-hover:text-blue-700" />}
+      </button>
+      {error && <span className={row ? "block px-3 pb-2" : undefined}>{error}</span>}
+    </span>;
+  }
   return (
     <span role="button" tabIndex={0} onClick={(event) => void open(event)} onKeyDown={(event) => {
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
         void open();
       }
-    }} className={`${className} select-text`} title="Open in the right file panel">
+    }} className={`${className} cursor-pointer select-text break-all`} title="在右侧打开代码文件" aria-busy={status === "loading"}>
       {children}
+      {error}
     </span>
   );
 }
 
+const CODE_FILE_PREVIEW_LIMIT = 3;
+
+function CodeReferenceList({ items, onOpenCodeFile }: {
+  items: CodeReferenceCandidate[];
+  onOpenCodeFile: NonNullable<MarkdownMessageProps["onOpenCodeFile"]>;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const extra = items.length - CODE_FILE_PREVIEW_LIMIT;
+  const visible = expanded ? items : items.slice(0, CODE_FILE_PREVIEW_LIMIT);
+  return <div data-code-reference-list className="my-3 min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white">
+    <div className="flex items-center gap-2.5 bg-slate-50 px-3 py-2.5">
+      <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-slate-200 bg-white text-blue-700"><Files size={16} aria-hidden="true" /></span>
+      <span className="text-[13px] font-semibold leading-5 text-slate-900">涉及 {items.length} 个文件</span>
+    </div>
+    <ul role="list" className="m-0 list-none p-0">
+      {visible.map((candidate, index) => <li key={`${candidate.reference}:${index}`} className="min-w-0 border-t border-slate-100 even:bg-slate-50/70">
+        <OpenCodeReference appearance="row" candidate={candidate} onOpenCodeFile={onOpenCodeFile} />
+      </li>)}
+    </ul>
+    {extra > 0 && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+      className="flex w-full items-center gap-1.5 border-t border-slate-200 bg-slate-50 px-3 py-2 text-left text-[12px] font-medium leading-5 text-slate-700 transition hover:bg-blue-50 hover:text-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500">
+      {expanded ? "收起文件" : `再显示 ${extra} 个文件`}
+      {expanded ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
+    </button>}
+  </div>;
+}
+
+function codeListCandidate(node?: Element): CodeReferenceCandidate | null {
+  const candidate = standaloneCodeReference(node);
+  return candidate && !markdownDocumentReferenceFromText(candidate.reference) ? candidate : null;
+}
+
 export function MarkdownMessage({ content, projectId, onOpenCodeFile, onOpenProjectMarkdownDocument, onOpenKnowledgeChapter, scopedKnowledgeChapters }: MarkdownMessageProps) {
-  const renderedContent = linkifyAgentFileReferences(content);
   const chapterFromPath = (reference: string) => stagedKnowledgeChapter(reference) ??
     scopedKnowledgeChapters?.get(reference.replace(/\\/g, "/").replace(/^\.\//, "").replace(/:[1-9]\d{0,8}$/, ""));
+  // Keep the list renderer mounted when the surrounding chat or right panel updates.
+  const listRenderers = useMemo(() => {
+    const renderer = (Tag: "ul" | "ol") => ({ node, ...props }: React.HTMLAttributes<HTMLElement> & { node?: Element }) => {
+      if (projectId && onOpenCodeFile) {
+        const entries = node?.children.flatMap(child => child.type === "element" ? [child] : []) ?? [];
+        const items = entries.map(entry => entry.tagName === "li" ? codeListCandidate(entry) : null);
+        if (items.length && items.every(item => item !== null)) return <CodeReferenceList items={items} onOpenCodeFile={onOpenCodeFile} />;
+      }
+      return <Tag className={`my-3 ml-5 space-y-1 ${Tag === "ul" ? "list-disc" : "list-decimal"}`} {...props} />;
+    };
+    return { ul: renderer("ul"), ol: renderer("ol") };
+  }, [projectId, onOpenCodeFile]);
+  const codeCard = (node?: Element) => {
+    const candidate = codeListCandidate(node);
+    return candidate && projectId && onOpenCodeFile ? <OpenCodeReference appearance="card" candidate={candidate} onOpenCodeFile={onOpenCodeFile} /> : null;
+  };
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
+      remarkPlugins={[remarkGfm, remarkAgentFileReferences]}
       urlTransform={(url) => {
         if (projectId && (localZipReference(url) || packageDownloadFromHref(url, projectId))) return url;
         const documentReference = documentDownloadReference(url, projectId);
@@ -229,13 +344,15 @@ export function MarkdownMessage({ content, projectId, onOpenCodeFile, onOpenProj
       }}
       components={{
         h1: (props) => <h1 className="mb-3 mt-5 text-2xl font-semibold leading-tight" {...domProps(props)} />,
-        h2: (props) => <h2 className="mb-3 mt-5 text-xl font-semibold leading-tight" {...domProps(props)} />,
-        h3: (props) => <h3 className="mb-2 mt-4 text-lg font-semibold leading-tight" {...domProps(props)} />,
+        h2: ({ children, ...props }) => <h2 className={`mb-3 mt-5 text-xl font-semibold leading-tight ${fileListHeadingClass(children)}`} {...domProps(props)}>{children}</h2>,
+        h3: ({ children, ...props }) => <h3 className={`mb-2 mt-4 text-lg font-semibold leading-tight ${fileListHeadingClass(children)}`} {...domProps(props)}>{children}</h3>,
         h4: (props) => <h4 className="mb-2 mt-4 text-base font-semibold leading-tight" {...domProps(props)} />,
-        p: (props) => <p className="my-3 leading-7" {...domProps(props)} />,
-        ul: (props) => <ul className="my-3 ml-5 list-disc space-y-1" {...domProps(props)} />,
-        ol: (props) => <ol className="my-3 ml-5 list-decimal space-y-1" {...domProps(props)} />,
-        li: (props) => <li className="pl-1 leading-7" {...domProps(props)} />,
+        p: ({ node, children, ...props }) => <p className="my-3 min-w-0 leading-7" {...props}>{codeCard(node) ?? children}</p>,
+        ...listRenderers,
+        li: ({ node, children, ...props }) => {
+          const card = codeCard(node);
+          return <li className={card ? "min-w-0 list-none" : "pl-1 leading-7"} {...props}>{card ?? children}</li>;
+        },
         blockquote: (props) => (
           <blockquote className="my-4 border-l-4 border-zinc-300 pl-4 text-zinc-700" {...domProps(props)} />
         ),
@@ -264,7 +381,7 @@ export function MarkdownMessage({ content, projectId, onOpenCodeFile, onOpenProj
             return <button type="button" onClick={() => onOpenProjectMarkdownDocument(markdownDocumentReference)} className="cursor-pointer text-left text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-900" title="在右侧项目文档中打开">{code}</button>;
           }
           return sourceReference && projectId && onOpenCodeFile
-            ? <OpenCodeReference candidate={sourceReference} projectId={projectId} onOpenCodeFile={onOpenCodeFile} className="cursor-pointer text-left text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-900">{code}</OpenCodeReference>
+            ? <OpenCodeReference candidate={sourceReference} onOpenCodeFile={onOpenCodeFile} className="text-left text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-900">{code}</OpenCodeReference>
             : code;
         },
         pre: MarkdownPre,
@@ -289,13 +406,13 @@ export function MarkdownMessage({ content, projectId, onOpenCodeFile, onOpenProj
             return <button type="button" onClick={() => onOpenProjectMarkdownDocument(markdownDocumentReference)} className="text-blue-600 underline underline-offset-2 hover:text-blue-700" title="在右侧项目文档中打开">{children}</button>;
           }
           if (sourceReference && projectId && onOpenCodeFile) {
-            return <OpenCodeReference candidate={sourceReference} projectId={projectId} onOpenCodeFile={onOpenCodeFile} className="text-blue-600 underline underline-offset-2 hover:text-blue-700">{children}</OpenCodeReference>;
+            return <OpenCodeReference candidate={sourceReference} onOpenCodeFile={onOpenCodeFile} className="text-blue-600 underline underline-offset-2 hover:text-blue-700">{children}</OpenCodeReference>;
           }
-          return <a className="text-blue-600 underline underline-offset-2 hover:text-blue-700" target="_blank" rel="noreferrer" href={href} {...domProps(props)}>{children}</a>;
+          return <a className="break-all text-blue-600 underline underline-offset-2 hover:text-blue-700" target="_blank" rel="noreferrer" href={href} {...domProps(props)}>{children}</a>;
         },
       }}
     >
-      {renderedContent}
+      {content}
     </ReactMarkdown>
   );
 }

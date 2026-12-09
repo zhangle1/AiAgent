@@ -43,7 +43,9 @@ test("every diagram choice produces a self-contained persisted request", () => {
 
 test("toolbar opens a picker without changing mode or submitting the enclosing form", () => {
   let open = false;
-  const { VisualizationToolbar } = load("../components/chat/visualization/VisualizationToolbar.tsx", { "@/lib/chat-visualization": visual, react: { useState: () => [false, (value) => { open = value; }] } });
+  const { VisualizationToolbar } = load("../components/chat/visualization/VisualizationToolbar.tsx", { "@/lib/chat-visualization": visual, react: {
+    useState: () => [false, (value) => { open = value; }], useRef: (current) => ({ current }), useEffect: (effect) => effect(),
+  } });
   let selected = null;
   const toolbar = VisualizationToolbar({ value: null, onChange: (value) => { selected = value; }, disabled: false });
   const buttons = toolbar.props.children[0].props.children;
@@ -72,7 +74,7 @@ test("selected Git evidence is bounded and persisted only in visualization reque
 });
 
 test("chat diagram renderer stays mounted across message updates", () => {
-  const { MarkdownMessage } = load("../components/chat/MarkdownMessage.tsx");
+  const { MarkdownMessage } = load("../components/chat/MarkdownMessage.tsx", { react: { useMemo: (create) => create() } });
   const first = MarkdownMessage({ content: "```mermaid\ngraph LR; A-->B\n```" });
   const updated = MarkdownMessage({ content: "```mermaid\ngraph LR; A-->B\n```\n来源：当前方案" });
   assert.equal(first.props.components.pre, updated.props.components.pre);
