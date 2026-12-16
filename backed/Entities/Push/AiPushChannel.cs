@@ -8,7 +8,7 @@ public sealed class AiPushChannel
     [SugarColumn(IsPrimaryKey = true, IsIdentity = true)]
     public long Id { get; set; }
 
-    [SugarColumn(Length = 80, IsNullable = true)]
+    [SugarColumn(Length = 80, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? Name { get; set; }
 
     [SugarColumn(Length = 64, IsNullable = true)]

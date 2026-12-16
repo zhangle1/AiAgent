@@ -26,7 +26,7 @@ public sealed class AiMemoryCandidate
     [SugarColumn(Length = 16)]
     public string Kind { get; set; } = "fact";
 
-    [SugarColumn(Length = 256)]
+    [SugarColumn(Length = 256, ColumnDataType = "nvarchar")]
     public string Title { get; set; } = string.Empty;
 
     [SugarColumn(ColumnDataType = "nvarchar(max)")]
@@ -49,7 +49,7 @@ public sealed class AiMemoryCandidate
     [SugarColumn(Length = 64, IsNullable = true)]
     public string? ContentHash { get; set; }
 
-    [SugarColumn(Length = 512, IsNullable = true)]
+    [SugarColumn(Length = 512, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? ReviewNote { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

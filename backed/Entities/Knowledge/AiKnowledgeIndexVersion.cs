@@ -42,13 +42,13 @@ public sealed class AiKnowledgeIndexVersion
     /// <summary>
     /// 构建该版本使用的 Embedding 模型 Id。
     /// </summary>
-    [SugarColumn(Length = 128, IsNullable = true)]
+    [SugarColumn(Length = 128, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? EmbeddingModelId { get; set; }
 
     /// <summary>
     /// 构建该版本使用的 Embedding 模型名称。
     /// </summary>
-    [SugarColumn(Length = 256, IsNullable = true)]
+    [SugarColumn(Length = 256, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? EmbeddingModel { get; set; }
 
     /// <summary>
@@ -72,7 +72,7 @@ public sealed class AiKnowledgeIndexVersion
     /// <summary>
     /// 索引文件或向量库的存储路径。
     /// </summary>
-    [SugarColumn(Length = 1024, IsNullable = true)]
+    [SugarColumn(Length = 1024, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? StoragePath { get; set; }
 
     /// <summary>
@@ -88,7 +88,7 @@ public sealed class AiKnowledgeIndexVersion
     /// <summary>
     /// 索引构建失败时的错误信息。
     /// </summary>
-    [SugarColumn(Length = 1024, IsNullable = true)]
+    [SugarColumn(Length = 1024, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? ErrorMessage { get; set; }
 
     /// <summary>

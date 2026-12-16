@@ -521,15 +521,15 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   const projections = useMemo(() => new WeakMap<ChatStreamEvent, StreamProjection>(), [t]);
   const displayMessages = useMemo(() => mergeStreamMessages(messages, sessionStreams, t, projections), [messages, sessionStreams, t, projections]);
   const sending = sessionStreams.some((stream) => stream.status === "streaming" && !stream.deliveryState);
-  const supportsPromptSuggestions = !embedded && selectedAgentId === "codex" && Boolean(currentCodexModel && !currentCodexModel.profile_name);
+  const supportsPromptSuggestions = !embedded && selectedAgentId === "codex" && !currentCodexModel?.profile_name;
   const promptSuggestions = useChatPromptSuggestion({
     sessionId: activeSessionId,
     projectId: effectiveProjectId,
-    scope: JSON.stringify([activeSessionId, effectiveProjectId, requestedNewSessionKey, selectedAgentId, currentCodexModel?.id]),
+    scope: JSON.stringify([activeSessionId ?? requestedNewSessionKey, effectiveProjectId, selectedAgentId, currentCodexModel?.id]),
     supported: supportsPromptSuggestions,
     blocked: Boolean(input || goalRequest || selectedSkills.length || visualizationType || designMode || ontologyAttachment ||
       databaseOntology || imageAttachments.length || documentAttachments.length || uploadingImages || uploadingFiles ||
-      skillMenuOpen || slashProjectCommand || composerMenuAnchor || collaborationOpen || openDrawingScope),
+      skillMenuOpen || slashProjectCommand || collaborationOpen || openDrawingScope),
     busy: sending,
   });
   const watchedCommandId = observedCanvasDelivery?.command_id;
@@ -1826,6 +1826,12 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
                 {sending && latestSessionStream?.deliveryState === "steered" && <p role="status" className="mb-2 text-xs text-blue-700">追加指令已投递给当前任务，等待 Agent 处理。</p>}
                 {sending && canFollowUp && <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-slate-500"><label className="inline-flex items-center gap-2">继续投递<select aria-label="消息投递方式" value={deliveryIntent} onChange={event => setDeliveryIntent(event.target.value as typeof deliveryIntent)} className="rounded-md border border-slate-200 bg-white px-2 py-1 text-slate-700"><option value="queue">排队继续</option><option value="steer">追加当前任务</option><option value="auto">自动选择</option></select></label><span>停止或失败后，后续消息会暂停保留。</span><button type="submit" disabled={!canSubmitComposer} className="ml-auto rounded-lg bg-blue-600 px-3 py-1.5 text-white disabled:opacity-40">{deliveryIntent === "steer" ? "追加指令" : "投递消息"}</button></div>}
               </>}
+              {(promptSuggestions.status || promptSuggestions.projectStarter) && (
+                <div role="status" className="mb-1 flex items-center gap-1.5 px-1 text-xs text-slate-500">
+                  <Sparkles size={13} aria-hidden="true" />
+                  <span>{promptSuggestions.status ?? "项目建议"}</span>
+                </div>
+              )}
               <InlineReferenceComposer value={input} cursor={composerCursor} placeholder="发消息或按住说话" className="min-h-[56px] w-full px-1 py-2 text-[14px] leading-6 lg:hidden" onValueChange={handleComposerChange} onCursorChange={handleComposerCursorChange} onFocus={handleComposerFocus} onKeyDown={handleComposerKeyDown} onRemove={removeInlineReference} onOpenDocument={openProjectMarkdownDocument} suggestion={promptSuggestions.suggestion} onCompositionStart={promptSuggestions.dismiss} />
               {promptSuggestions.suggestion && <button type="button" aria-label={`采用建议：${promptSuggestions.suggestion}`} onClick={event => acceptPromptSuggestion(event.currentTarget)} className="mb-1 min-h-8 rounded-md px-2 text-xs text-blue-700 hover:bg-blue-50 lg:hidden">采用建议</button>}
               <div className="flex items-center gap-1 border-t border-slate-100 pt-2 lg:hidden">

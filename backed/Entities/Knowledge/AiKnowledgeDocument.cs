@@ -23,13 +23,13 @@ public sealed class AiKnowledgeDocument
     /// <summary>
     /// 系统内部保存后的文件名。
     /// </summary>
-    [SugarColumn(Length = 512)]
+    [SugarColumn(Length = 512, ColumnDataType = "nvarchar")]
     public string FileName { get; set; } = string.Empty;
 
     /// <summary>
     /// 用户上传时的原始文件名。
     /// </summary>
-    [SugarColumn(Length = 512)]
+    [SugarColumn(Length = 512, ColumnDataType = "nvarchar")]
     public string OriginalFileName { get; set; } = string.Empty;
 
     /// <summary>
@@ -58,7 +58,7 @@ public sealed class AiKnowledgeDocument
     /// <summary>
     /// 文件在服务器上的实际存储路径。
     /// </summary>
-    [SugarColumn(Length = 1024)]
+    [SugarColumn(Length = 1024, ColumnDataType = "nvarchar")]
     public string StoragePath { get; set; } = string.Empty;
 
     /// <summary>
@@ -76,7 +76,7 @@ public sealed class AiKnowledgeDocument
     /// <summary>
     /// 文档处理失败时的错误信息。
     /// </summary>
-    [SugarColumn(Length = 1024, IsNullable = true)]
+    [SugarColumn(Length = 1024, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? ErrorMessage { get; set; }
 
     /// <summary>

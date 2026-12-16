@@ -69,9 +69,11 @@ Codex app-server 的排队轮次复用服务器保存的原生 thread，延续�
 
 ### 提示词预测
 
-网页聊天可在输入框「+」菜单中开启提示词预测，开关保存在当前浏览器。使用 Codex 内置模型时，一轮回复成功保存后，空白输入框可显示下一条消息的建议。按 Tab、右方向键或点击「采用建议」将文字填入草稿，发送仍需用户操作。开始输入、切换会话或打开输入菜单时会撤下建议。
+使用 Codex 内置模型时，网页聊天默认开启提示词预测，可在输入框「+」菜单关闭，设置保存在当前浏览器。一轮回复成功保存后，空白输入框显示预测进度。按 Tab、右方向键或点击「采用建议」将文字填入草稿，发送仍需用户操作。打开「+」或浏览模型列表保留本轮建议。页面在后台时等回到前台才发起预测，已发起的请求继续执行。开始输入、按 Esc 取消已显示的建议、关闭预测或切换会话、项目、模型后，旧建议不再显示。
 
-前端发送可选字段 `prompt_suggestions`，收到含可用标记的 `completed` 后才请求 `POST /api/v1/chat/sessions/{sessionId}/prompt-suggestion`。请求只携带 `assistant_message_id`。后端复核会话归属、项目权限和最新消息，并通过独立的只读 app-server 对该轮调用 `thread/sample`，单次上限 15 秒。预测会额外调用一次模型。到达并发上限、旧 Codex 不支持采样或结果已过期时，输入框照常使用。功能无需数据库迁移。
+预测响应保留 `suggestion`，另用 `source` 区分来源。Codex 返回的有效预测标为 `codex`。在已选项目里发送简短问候或连通性测试（如 `test`）时，如果同轮模型明确返回空文本或 `NO_PREDICTION`，提供一条标为「项目建议」的固定开场问题（`project_starter`）。普通对话没有合适建议时为 `none`。过期、权限校验失败、繁忙或请求失败时显示暂不可用（`unavailable`），不会用固定文案替代过期结果，也不会自动重试。
+
+前端发送可选字段 `prompt_suggestions`，收到含可用标记的 `completed` 后才请求 `POST /api/v1/chat/sessions/{sessionId}/prompt-suggestion`。请求只携带 `assistant_message_id`。后端复核会话归属、项目权限和最新消息，由持有原生线程的 app-server 调用 `thread/sample`，单次上限 30 秒。原进程持有线程写入权时，另起进程恢复同一线程会被 Codex 拒绝。正式消息进来时优先取消预测，保留单一 stdout 读取器。预测会额外调用一次模型。到达并发上限、旧 Codex 不支持采样或结果已过期时，输入框照常使用。功能无需数据库迁移。
 
 - `GET /api/v1/chat/sessions/{sessionId}/deliveries`：返回本人可见的排队／活动／待确认项，包含命令编号、文本预览、位置、状态和 `queue_held`。新建但尚未建立的会话、他人或已删除会话返回空列表。
 - 原有 `POST /api/v1/chat/commands/{commandId}/cancel?session_id=...`：同时支持取消队列项或停止活动投递，保留原普通命令取消兼容行为。

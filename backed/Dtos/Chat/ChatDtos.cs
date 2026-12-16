@@ -11,7 +11,7 @@ public sealed class ChatCompleteRequest
     [JsonIgnore] internal long? SavedAssistantMessageId { get; set; }
     [JsonIgnore] internal bool IsBotTurn { get; set; }
     [JsonPropertyName("prompt_suggestions")] public bool PromptSuggestions { get; set; }
-    [JsonIgnore] internal Services.Chat.CodexPromptSuggestionTarget? PromptSuggestionTarget { get; set; }
+    [JsonIgnore] internal Func<CancellationToken, Task<string?>>? SamplePrompt { get; set; }
     [JsonPropertyName("delivery_intent")] public string? DeliveryIntent { get; set; }
     [JsonPropertyName("resume_queued")] public bool ResumeQueued { get; set; }
     [JsonIgnore] internal bool CanvasQueuedRecovery { get; set; }
@@ -260,7 +260,9 @@ public sealed class ChatCompleteRequest
 
 public sealed record ChatPromptSuggestionRequest([property: JsonPropertyName("assistant_message_id")] long AssistantMessageId);
 
-public sealed record ChatPromptSuggestionResponse([property: JsonPropertyName("suggestion")] string? Suggestion);
+public sealed record ChatPromptSuggestionResponse(
+    [property: JsonPropertyName("suggestion")] string? Suggestion,
+    [property: JsonPropertyName("source")] string Source);
 
 public sealed class ChatProjectReferenceRequest
 {

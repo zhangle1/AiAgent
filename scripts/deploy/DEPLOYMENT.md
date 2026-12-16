@@ -39,8 +39,8 @@ AiAgent-server/
 ## 二、服务器配置与运行
 
 1. 解压 `AiAgent-server.zip` 到固定目录，例如 `D:\AiAgent`。
-2. 将 `backend\appsettings.Production.json.example` 复制为 `backend\appsettings.Production.json`，再填写 SQL Server、`Cors:Origins`、代码库根目录、模型和 Python/RAG 配置。首次部署还必须通过受控配置设置 `Authentication:InitialAdministratorUsername` 和 `Authentication:InitialAdministratorPassword`；若用环境变量，对应名称为 `Authentication__InitialAdministratorUsername` 和 `Authentication__InitialAdministratorPassword`。初始化口令至少 16 个字符，不要把真实口令写入脚本、命令行、日志或文档。
-3. 首次启动成功并确认可以登录后，立即从配置文件和环境变量/Secret Store 中移除 `Authentication:InitialAdministratorPassword`。已有管理员或用户的密码不会在升级、重启时被重置；如果没有可用管理员且初始化配置缺失，后端会以启动失败方式保护部署。
+2. 将 `backend\appsettings.Production.json.example` 复制为 `backend\appsettings.Production.json`，再填写 SQL Server、`Cors:Origins`、代码库根目录、模型和 Python/RAG 配置。数据库首次启动且用户表为空时，服务会自动创建管理员 `superadmin`，默认初始密码为 `123456`。
+3. 首次登录后请更改初始密码。需要自定义初始管理员时，可填写 `Authentication:InitialAdministratorUsername` 和 `Authentication:InitialAdministratorPassword`，自定义口令至少 16 个字符。环境变量对应 `Authentication__InitialAdministratorUsername` 和 `Authentication__InitialAdministratorPassword`。已有账号的密码在升级和重启后继续有效。
 4. 除非使用 `-SelfContained` 打包，否则服务器还需要安装 .NET 9 Runtime。新生成的部署包会自带前端运行所需的 `front\node.exe`，服务器无需另行安装 Node.js。
 
 在解压目录根部执行唯一运行脚本：
@@ -49,6 +49,8 @@ AiAgent-server/
 cd D:\AiAgent
 ./Run-AiAgent.ps1 -Action Start -BackendPort 5000 -FrontendPort 3782
 ```
+
+Codex 在后端所在的 Windows 服务器上运行。npm 安装后，可以把 `Codex:Command` 指向运行账号的 `codex.cmd` 完整路径。用同一账号在 PowerShell 中执行 `& "$env:APPDATA\npm\codex.cmd" --version` 核对，再重启后端。如果部署目录的 `backend\appsettings.dev.json` 也配置了此项，需要同步设置，因为它会在生产配置之后加载。
 
 前端 API 默认自动转发到同机的 `http://127.0.0.1:<BackendPort>`。跨机器部署时，编辑 `front\api-proxy.json`，填写后端完整地址，再重启服务：
 
@@ -63,6 +65,8 @@ cd D:\AiAgent
 升级时必须从同一个 ZIP 包同时替换 `backend\`、`front\`、`Run-AiAgent.ps1` 和 `package-manifest.json`；不要只覆盖前端或后端。保留服务器私有的 `backend\appsettings.Production.json`、`front\api-proxy.json`（如跨机器代理）及 `runtime\` 日志即可。
 
 新的运行脚本会在启动前校验后端程序集与 `package-manifest.json` 是否一致，并在启动后探测关键 API。若提示 `Backend API route is unavailable`，说明 `front\api-proxy.json` 指向了旧后端或端口错误；先核对代理地址，再部署与前端来自同一 ZIP 的后端目录。
+
+启动脚本先等待本机后端的登录状态接口就绪，默认最多等待 90 秒。首次建表耗时较长时，可通过 `-BackendStartupTimeoutSeconds` 调整。后端进程若提前退出，脚本会立即给出退出信息和 `runtime\backend.out.log`、`runtime\backend.err.log` 的位置。数据库连通后，后端还会检查是否有可用管理员。生产环境首次初始化要求初始口令至少 16 个字符。
 
 留空则继续自动跟随 `-BackendPort`。也可以不改文件，启动时临时指定：
 

@@ -183,10 +183,6 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
                 throw new InvalidOperationException(result.TurnStatus == "interrupted" ? "Codex turn was interrupted." : NormalizeFailureMessage(result.ErrorMessage, model.Definition));
             }
 
-            if (request.PromptSuggestions && !canvasCommand && request.Goal == null && request.ConversationContext != null &&
-                result.ThreadId is { Length: > 0 } sampleThreadId && result.ActiveTurnId is { Length: > 0 } sampleTurnId)
-                request.PromptSuggestionTarget = new(workspacePath, sampleThreadId, sampleTurnId);
-
             var modificationStatus = result.CompletedFiles.Count > 0 ? "completed_changed" : "completed_no_change";
             var answer = result.Answer.ToString().Trim();
             if (!canvasCommand && answer.Length == 0)
@@ -1078,6 +1074,12 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
                 worker = await _pool.RentAsync(cancellationToken);
                 var result = await worker.RunAsync(request, model, workspacePath, onEvent, cancellationToken, canvasFiles);
                 reusable = true;
+                if (request.PromptSuggestions && !IsCanvasAttempt && request.Goal == null && request.ConversationContext != null &&
+                    result.TurnStatus == "completed" && result.ThreadId is { Length: > 0 } threadId && result.ActiveTurnId is { Length: > 0 } turnId)
+                {
+                    var owner = worker;
+                    request.SamplePrompt = token => _pool.TrySampleAsync(owner, threadId, turnId, token);
+                }
                 return result;
             }
             finally
@@ -1111,7 +1113,7 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
     /// <summary>
     /// Keeps one initialized app-server process for a browser runtime. A worker is leased to exactly one turn at a time because app-server writes all JSONL responses to one stdout.
     /// </summary>
-    private sealed class CodexAppServerPool : IDisposable
+    private sealed partial class CodexAppServerPool : IDisposable
     {
         private readonly string _command;
         private readonly string _workspacePath;
@@ -1136,13 +1138,29 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
 
         public async Task<CodexAppServerWorker> RentAsync(CancellationToken cancellationToken)
         {
-            await _capacity.WaitAsync(cancellationToken);
-            return await RentReservedAsync(cancellationToken);
+            lock (_sampleGate)
+            {
+                if (_disposed) throw new ObjectDisposedException(nameof(CodexAppServerPool));
+                _waitingForTurn++;
+                _activeSample?.Cancel();
+            }
+            try
+            {
+                await _capacity.WaitAsync(cancellationToken);
+                return await RentReservedAsync(cancellationToken);
+            }
+            finally
+            {
+                lock (_sampleGate) _waitingForTurn--;
+            }
         }
 
         public async Task<CodexAppServerWorker?> TryRentAsync(CancellationToken cancellationToken)
         {
-            if (!_capacity.Wait(0)) return null;
+            lock (_sampleGate)
+            {
+                if (_disposed || !_capacity.Wait(0)) return null;
+            }
             return await RentReservedAsync(cancellationToken);
         }
 
@@ -1173,18 +1191,26 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
 
         public void Return(CodexAppServerWorker worker, bool reusable)
         {
-            if (reusable && worker.IsUsable) _idleWorkers.Enqueue(worker);
-            else worker.Dispose();
-            Interlocked.Decrement(ref _leasedWorkers);
-            _capacity.Release();
+            lock (_sampleGate)
+            {
+                if (!_disposed && reusable && worker.IsUsable) _idleWorkers.Enqueue(worker);
+                else worker.Dispose();
+                Interlocked.Decrement(ref _leasedWorkers);
+                _capacity.Release();
+            }
         }
 
         public bool IsIdle => Volatile.Read(ref _leasedWorkers) == 0;
 
         public void Dispose()
         {
-            while (_idleWorkers.TryDequeue(out var worker)) worker.Dispose();
-            _capacity.Dispose();
+            lock (_sampleGate)
+            {
+                _disposed = true;
+                _activeSample?.Cancel();
+                while (_idleWorkers.TryDequeue(out var worker)) worker.Dispose();
+            }
+            // A checked-out worker may still return after shutdown. The semaphore has no wait handle.
         }
     }
 

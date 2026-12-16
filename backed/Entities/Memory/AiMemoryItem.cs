@@ -26,7 +26,7 @@ public sealed class AiMemoryItem
     [SugarColumn(Length = 16)]
     public string Kind { get; set; } = "fact";
 
-    [SugarColumn(Length = 256)]
+    [SugarColumn(Length = 256, ColumnDataType = "nvarchar")]
     public string Title { get; set; } = string.Empty;
 
     [SugarColumn(ColumnDataType = "nvarchar(max)")]

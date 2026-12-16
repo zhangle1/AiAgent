@@ -26,7 +26,7 @@ public sealed class AiAgentRun
     [SugarColumn(Length = 32, IsNullable = true)]
     public string? Status { get; set; }
 
-    [SugarColumn(Length = 128, IsNullable = true)]
+    [SugarColumn(Length = 128, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? ModelId { get; set; }
 
     [SugarColumn(IsNullable = true)]

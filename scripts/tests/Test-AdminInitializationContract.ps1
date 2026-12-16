@@ -17,19 +17,20 @@ $readme = Read-ProjectText "README.md"
 $spec = Read-ProjectText "docs\admin-configuration-and-access-spec.md"
 $deployment = Read-ProjectText "scripts\deploy\DEPLOYMENT.md"
 
-Assert-Contract ($authSource.Contains('Authentication:InitialAdministratorUsername')) "initial administrator username must come from configuration"
-Assert-Contract ($authSource.Contains('Authentication:InitialAdministratorPassword')) "initial administrator password must come from configuration"
-Assert-Contract ($authSource.Contains('password.Length < 16')) "initial administrator password must have a high minimum length"
+Assert-Contract ($authSource.Contains('Authentication:InitialAdministratorUsername')) "custom username must remain configurable"
+Assert-Contract ($authSource.Contains('Authentication:InitialAdministratorPassword')) "custom password must remain configurable"
+Assert-Contract ($authSource.Contains('DefaultAdministratorUsername = "superadmin"')) "a fresh catalog must have a default administrator username"
+Assert-Contract ($authSource.Contains('DefaultAdministratorPassword = "123456"')) "a fresh catalog must have the designated initial password"
+Assert-Contract ($authSource.Contains('_environment.IsProduction() && !db.Queryable<AiUser>().Any()')) "the default account must be limited to a fresh Production database"
+Assert-Contract ($authSource.Contains('password.Length < 16 && !isEmptyDatabaseDefault')) "the default password exception must remain limited to empty catalogs"
 Assert-Contract ($authSource.Contains('item.Role == "admin" && !item.IsDisabled')) "an existing usable administrator must prevent initialization"
-Assert-Contract (-not [regex]::IsMatch($authSource, 'CreateUserAsync\s*\(\s*username\s*,\s*"')) "administrator creation must not pass a hardcoded password"
-Assert-Contract (-not $authSource.Contains('EnsureDefaultAdministratorAsync')) "the old default administrator initialization contract must be removed"
 Assert-Contract ($programSource.Contains('EnsureInitialAdministratorAsync')) "startup must call the explicit initialization flow"
 Assert-Contract ($programSource.Contains('Startup is aborted')) "initialization failure must abort startup"
 
 foreach ($document in @(@{ Name = "README"; Text = $readme }, @{ Name = "admin spec"; Text = $spec }, @{ Name = "deployment guide"; Text = $deployment })) {
-    Assert-Contract ($document.Text.Contains('Authentication:InitialAdministratorUsername')) "$($document.Name) must document the required username setting"
-    Assert-Contract ($document.Text.Contains('Authentication:InitialAdministratorPassword')) "$($document.Name) must document the required password setting"
-    Assert-Contract (-not $document.Text.Contains('superadmin')) "$($document.Name) must not advertise a fixed administrator username"
+    Assert-Contract ($document.Text.Contains('Authentication:InitialAdministratorUsername')) "$($document.Name) must document the custom username setting"
+    Assert-Contract ($document.Text.Contains('Authentication:InitialAdministratorPassword')) "$($document.Name) must document the custom password setting"
+    Assert-Contract ($document.Text.Contains('superadmin') -and $document.Text.Contains('123456')) "$($document.Name) must document the first-start credentials"
 }
 
 foreach ($relativePath in @("backed\appsettings.example.json", "backed\appsettings.dev.example.json")) {

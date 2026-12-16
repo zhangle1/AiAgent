@@ -18,17 +18,17 @@ public sealed class AiCodeRepositoryRunProfile
     [SugarColumn(Length = 16)]
     public string Role { get; set; } = "backend";
 
-    [SugarColumn(Length = 512, IsNullable = true)]
+    [SugarColumn(Length = 512, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? EntryPath { get; set; }
 
-    [SugarColumn(Length = 128, IsNullable = true)]
+    [SugarColumn(Length = 128, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? RunScript { get; set; }
 
     /// <summary>
     /// Optional verified test script name retained with the run profile so the
     /// chat runtime can explain the matching test command in context.
     /// </summary>
-    [SugarColumn(Length = 128, IsNullable = true)]
+    [SugarColumn(Length = 128, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? TestScript { get; set; }
 
     /// <summary>
@@ -38,7 +38,7 @@ public sealed class AiCodeRepositoryRunProfile
     [SugarColumn(IsNullable = true)]
     public int? PreferredPort { get; set; }
 
-    [SugarColumn(Length = 256, IsNullable = true)]
+    [SugarColumn(Length = 256, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? HealthPath { get; set; }
 
     public bool IsEnabled { get; set; } = true;

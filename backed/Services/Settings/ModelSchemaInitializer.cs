@@ -76,6 +76,8 @@ public sealed class ModelSchemaInitializer : IModelSchemaInitializer
 
     private void InitEntityTables()
     {
+        _db.Ado.ExecuteCommand(CodeProjectTextMigration.Sql);
+        _db.Ado.ExecuteCommand(LegacyUnicodeTextMigration.Sql);
         InitializeTables(
             typeof(AiModelProvider),
             typeof(AiModelProfile),

@@ -29,7 +29,7 @@ public sealed class AiKnowledgeArtifact
     [SugarColumn(Length = 128, IsNullable = true)]
     public string? Provider { get; set; }
 
-    [SugarColumn(Length = 256, IsNullable = true)]
+    [SugarColumn(Length = 256, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? Model { get; set; }
 
     [SugarColumn(Length = 32, IsNullable = true)]

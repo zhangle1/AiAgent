@@ -34,7 +34,7 @@ public sealed class AiKnowledgeChunk
     /// <summary>
     /// 切片标题或章节名。
     /// </summary>
-    [SugarColumn(Length = 512, IsNullable = true)]
+    [SugarColumn(Length = 512, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? Title { get; set; }
 
     /// <summary>

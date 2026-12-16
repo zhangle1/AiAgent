@@ -17,14 +17,14 @@ public sealed class AiProjectMarkdownDocument
     [SugarColumn(Length = 128, IsNullable = true)]
     public string? UploaderId { get; set; }
 
-    [SugarColumn(Length = 256)]
+    [SugarColumn(Length = 256, ColumnDataType = "nvarchar")]
     public string DisplayName { get; set; } = string.Empty;
 
     [SugarColumn(Length = 64)]
     public string Kind { get; set; } = "upload";
 
     /// <summary>Directory relative to uploads/aiagent-documents. It is never an absolute path.</summary>
-    [SugarColumn(Length = 512, IsNullable = true)]
+    [SugarColumn(Length = 512, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? DirectoryPath { get; set; }
 
     [SugarColumn(Length = 80)]
@@ -34,7 +34,7 @@ public sealed class AiProjectMarkdownDocument
     [SugarColumn(Length = 120, IsNullable = true)]
     public string? OriginalStorageName { get; set; }
 
-    [SugarColumn(Length = 256, IsNullable = true)]
+    [SugarColumn(Length = 256, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? OriginalFileName { get; set; }
 
     [SugarColumn(Length = 160, IsNullable = true)]

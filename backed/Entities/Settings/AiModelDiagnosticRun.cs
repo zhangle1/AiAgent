@@ -38,7 +38,7 @@ public sealed class AiModelDiagnosticRun
     /// <summary>
     /// Provider 侧模型编码。
     /// </summary>
-    [SugarColumn(Length = 256, IsNullable = true)]
+    [SugarColumn(Length = 256, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? ModelCode { get; set; }
 
     /// <summary>
@@ -50,7 +50,7 @@ public sealed class AiModelDiagnosticRun
     /// <summary>
     /// 诊断消息。
     /// </summary>
-    [SugarColumn(Length = 1000, IsNullable = true)]
+    [SugarColumn(Length = 1000, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? Message { get; set; }
 
     /// <summary>

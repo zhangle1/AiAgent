@@ -7,12 +7,13 @@ using SqlSugar;
 
 namespace AiAgent.Backend.Services.Chat.Orchestration;
 
-internal sealed class ChatPromptSuggestionService(ISqlSugarClient database, IChatPromptSampler sampler,
+internal sealed class ChatPromptSuggestionService(ISqlSugarClient database,
     ILogger<ChatPromptSuggestionService> logger) : IDisposable
 {
     private readonly MemoryCache _pending = new(new MemoryCacheOptions { SizeLimit = 512 });
     private readonly SemaphoreSlim _capacity = new(4);
-    private sealed record Pending(string CommandId, long? ProjectId, long[] ReferencedProjects, CodexPromptSuggestionTarget Target)
+    private sealed record Pending(string CommandId, long? ProjectId, long[] ReferencedProjects, bool ProjectOpener,
+        Func<CancellationToken, Task<string?>> Sample)
     {
         internal int Started;
     }
@@ -20,17 +21,18 @@ internal sealed class ChatPromptSuggestionService(ISqlSugarClient database, ICha
     internal bool Remember(ChatCompleteRequest request, AuthenticatedUser user, long messageId)
     {
         if (!request.PromptSuggestions || request.Goal != null || request.RecoverOnly ||
-            request.PromptSuggestionTarget is not { } target || string.IsNullOrEmpty(request.CommandId) ||
+            request.SamplePrompt is not { } sample || string.IsNullOrEmpty(request.CommandId) ||
             string.IsNullOrEmpty(request.SessionId)) return false;
 
-        var entry = new Pending(request.CommandId, request.CodeProjectId, request.ProjectReferences.Select(value => value.ProjectId).Distinct().ToArray(), target);
+        var entry = new Pending(request.CommandId, request.CodeProjectId, request.ProjectReferences.Select(value => value.ProjectId).Distinct().ToArray(),
+            request.CodeProjectId != null && IsOpener(request.Message), sample);
         _pending.Set((user.Id, request.SessionId, messageId), entry, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(3) });
         return true;
     }
 
     internal async Task<ChatPromptSuggestionResponse> SuggestAsync(AuthenticatedUser user, string sessionId, long messageId, CancellationToken cancellationToken)
     {
-        ChatPromptSuggestionResponse empty = new(null);
+        ChatPromptSuggestionResponse empty = new(null, "unavailable");
         if (!_pending.TryGetValue<Pending>((user.Id, sessionId, messageId), out var pending) || pending == null || !await _capacity.WaitAsync(0, cancellationToken))
             return empty;
 
@@ -38,10 +40,15 @@ internal sealed class ChatPromptSuggestionService(ISqlSugarClient database, ICha
         {
             if (Interlocked.Exchange(ref pending.Started, 1) != 0 || !IsCurrent(user, sessionId, messageId, pending)) return empty;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            deadline.CancelAfter(TimeSpan.FromSeconds(15));
-            var suggestion = Normalize(await sampler.SamplePromptAsync(pending.Target, deadline.Token));
-            if (suggestion == null || deadline.IsCancellationRequested || !IsCurrent(user, sessionId, messageId, pending)) return empty;
-            return new(suggestion);
+            deadline.CancelAfter(TimeSpan.FromSeconds(30));
+            var sampled = (await pending.Sample(deadline.Token))?.Trim();
+            // Null also covers a stale source turn or a busy worker. Never substitute a suggestion in those cases.
+            if (sampled == null || deadline.IsCancellationRequested || !IsCurrent(user, sessionId, messageId, pending)) return empty;
+            if (sampled.Length == 0 || sampled.Equals("NO_PREDICTION", StringComparison.OrdinalIgnoreCase))
+                return pending.ProjectOpener
+                    ? new("帮我梳理一下当前项目的主要模块和启动入口。", "project_starter")
+                    : new(null, "none");
+            return Normalize(sampled) is { } suggestion ? new(suggestion, "codex") : new(null, "none");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception error)
@@ -68,11 +75,13 @@ internal sealed class ChatPromptSuggestionService(ISqlSugarClient database, ICha
             (row.Status == "queued" || row.Status == "running" || row.Status == "steering"));
     }
 
-    private static string? Normalize(string? value)
+    private static bool IsOpener(string message) =>
+        message.Trim().TrimEnd('!', '！', '。', '.', '?', '？').ToLowerInvariant() is
+            "test" or "ping" or "hello" or "hi" or "你好" or "在吗" or "测试" or "测试一下" or "连接测试";
+
+    private static string? Normalize(string text)
     {
-        var text = value?.Trim();
-        if (string.IsNullOrEmpty(text) || text.Length > 160 || string.Equals(text, "NO_PREDICTION", StringComparison.OrdinalIgnoreCase) ||
-            text.Any(char.IsControl) || text.StartsWith('/') || text.Contains('`')) return null;
+        if (text.Length > 160 || text.Any(char.IsControl) || text.StartsWith('/') || text.Contains("```", StringComparison.Ordinal)) return null;
         return text;
     }
 

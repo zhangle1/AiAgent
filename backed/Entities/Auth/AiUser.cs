@@ -8,7 +8,7 @@ public sealed class AiUser
     [SugarColumn(IsPrimaryKey = true, Length = 64)]
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
 
-    [SugarColumn(Length = 64)]
+    [SugarColumn(Length = 64, ColumnDataType = "nvarchar")]
     public string Username { get; set; } = string.Empty;
 
     [SugarColumn(Length = 512)]
@@ -20,7 +20,7 @@ public sealed class AiUser
     [SugarColumn(Length = 16, IsNullable = true)]
     public string Role { get; set; } = "user";
 
-    [SugarColumn(Length = 64, IsNullable = true)]
+    [SugarColumn(Length = 64, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? Alias { get; set; }
 
     [SugarColumn(IsNullable = true)]

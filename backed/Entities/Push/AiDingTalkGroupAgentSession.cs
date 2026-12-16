@@ -20,7 +20,7 @@ public sealed class AiDingTalkGroupAgentSession
     [SugarColumn(Length = 128, IsNullable = true)]
     public string? SenderId { get; set; }
 
-    [SugarColumn(Length = 128, IsNullable = true)]
+    [SugarColumn(Length = 128, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? SenderName { get; set; }
 
     [SugarColumn(ColumnDataType = "nvarchar(max)", IsNullable = true)]

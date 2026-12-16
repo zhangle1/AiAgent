@@ -581,7 +581,8 @@ public sealed partial class ChatCommandTests : IDisposable
 
     private ServiceProvider TransportServices(IChatOrchestrator engine, Func<MethodInfo, object?[]?, object?> invoke,
         IChatSessionService? sessions = null, IChatImageAttachmentService? images = null,
-        IChatFileAttachmentService? files = null, ChatDeliveryService? deliveries = null, bool hosted = false)
+        IChatFileAttachmentService? files = null, ChatDeliveryService? deliveries = null, bool hosted = false,
+        ChatPromptSuggestionService? suggestions = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -604,6 +605,7 @@ public sealed partial class ChatCommandTests : IDisposable
         services.AddSingleton(Stub<IChatUploadLibraryService>(invoke));
         if (deliveries is null) services.RemoveAll<ChatDeliveryService>();
         else services.AddSingleton(deliveries);
+        if (suggestions is not null) services.AddSingleton(suggestions);
         if (!hosted)
         {
             services.RemoveAll<ChatDeliveryWorker>();

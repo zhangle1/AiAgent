@@ -26,7 +26,7 @@ public sealed class AiKnowledgeParsedDocument
     [SugarColumn(Length = 32, IsNullable = true)]
     public string? ParserVersion { get; set; }
 
-    [SugarColumn(Length = 1024, IsNullable = true)]
+    [SugarColumn(Length = 1024, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? ContentPath { get; set; }
 
     [SugarColumn(ColumnDataType = "nvarchar(max)", IsNullable = true)]

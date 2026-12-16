@@ -11,7 +11,7 @@ public sealed class AiChatSession
     [SugarColumn(Length = 64)]
     public string UserId { get; set; } = string.Empty;
 
-    [SugarColumn(Length = 160)]
+    [SugarColumn(Length = 160, ColumnDataType = "nvarchar")]
     public string Title { get; set; } = "新会话";
 
     [SugarColumn(ColumnDataType = "nvarchar(max)", IsNullable = true)]

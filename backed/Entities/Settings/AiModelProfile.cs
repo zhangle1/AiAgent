@@ -20,7 +20,7 @@ public sealed class AiModelProfile
     /// <summary>
     /// 配置档名称。
     /// </summary>
-    [SugarColumn(Length = 128)]
+    [SugarColumn(Length = 128, ColumnDataType = "nvarchar")]
     public string ProfileName { get; set; } = string.Empty;
 
     /// <summary>
@@ -38,7 +38,7 @@ public sealed class AiModelProfile
     /// <summary>
     /// Provider 展示名称。
     /// </summary>
-    [SugarColumn(Length = 128)]
+    [SugarColumn(Length = 128, ColumnDataType = "nvarchar")]
     public string ProviderName { get; set; } = string.Empty;
 
     /// <summary>
@@ -50,7 +50,7 @@ public sealed class AiModelProfile
     /// <summary>
     /// 服务基础地址。
     /// </summary>
-    [SugarColumn(Length = 512, IsNullable = true)]
+    [SugarColumn(Length = 512, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? BaseUrl { get; set; }
 
     /// <summary>
@@ -86,7 +86,7 @@ public sealed class AiModelProfile
     /// <summary>
     /// 代理地址。
     /// </summary>
-    [SugarColumn(Length = 512, IsNullable = true)]
+    [SugarColumn(Length = 512, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? ProxyUrl { get; set; }
 
     /// <summary>
@@ -124,6 +124,6 @@ public sealed class AiModelProfile
     /// <summary>
     /// 备注。
     /// </summary>
-    [SugarColumn(Length = 512, IsNullable = true)]
+    [SugarColumn(Length = 512, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? Remark { get; set; }
 }

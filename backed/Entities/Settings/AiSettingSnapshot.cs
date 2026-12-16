@@ -42,6 +42,6 @@ public sealed class AiSettingSnapshot
     /// <summary>
     /// 备注。
     /// </summary>
-    [SugarColumn(Length = 512, IsNullable = true)]
+    [SugarColumn(Length = 512, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? Remark { get; set; }
 }

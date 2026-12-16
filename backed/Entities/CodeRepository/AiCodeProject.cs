@@ -11,16 +11,16 @@ public sealed class AiCodeProject
     [SugarColumn(IsPrimaryKey = true, IsIdentity = true)]
     public long Id { get; set; }
 
-    [SugarColumn(Length = 128)]
+    [SugarColumn(Length = 128, ColumnDataType = "nvarchar")]
     public string Name { get; set; } = string.Empty;
 
-    [SugarColumn(Length = 256)]
+    [SugarColumn(Length = 256, ColumnDataType = "nvarchar")]
     public string DisplayName { get; set; } = string.Empty;
 
-    [SugarColumn(Length = 512)]
+    [SugarColumn(Length = 512, ColumnDataType = "nvarchar")]
     public string RootPath { get; set; } = string.Empty;
 
-    [SugarColumn(Length = 1024, IsNullable = true)]
+    [SugarColumn(Length = 1024, ColumnDataType = "nvarchar", IsNullable = true)]
     public string? Description { get; set; }
 
     [SugarColumn(ColumnName = "AutoUpdOn", IsNullable = true)]
@@ -35,7 +35,7 @@ public sealed class AiCodeProject
     [SugarColumn(ColumnName = "AutoUpdSuccessAt", IsNullable = true)]
     public DateTime? AutoGitUpdateLastSucceededAt { get; set; }
 
-    [SugarColumn(ColumnName = "AutoUpdResult", Length = 1024, IsNullable = true)]
+    [SugarColumn(ColumnName = "AutoUpdResult", Length = 1024, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? AutoGitUpdateLastResult { get; set; }
 
     public bool IsDeleted { get; set; }

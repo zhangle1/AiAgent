@@ -17,7 +17,7 @@ public sealed class AiKnowledgeContextNode
     [SugarColumn(Length = 1024)]
     public string Uri { get; set; } = string.Empty;
 
-    [SugarColumn(Length = 512)]
+    [SugarColumn(Length = 512, ColumnDataType = "nvarchar")]
     public string Name { get; set; } = string.Empty;
 
     [SugarColumn(Length = 32)]
@@ -31,7 +31,7 @@ public sealed class AiKnowledgeContextNode
     [SugarColumn(IsNullable = true)]
     public long? ArtifactId { get; set; }
 
-    [SugarColumn(Length = 1024, IsNullable = true)]
+    [SugarColumn(Length = 1024, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? ContentPath { get; set; }
 
     [SugarColumn(Length = 128, IsNullable = true)]

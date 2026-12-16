@@ -35,6 +35,10 @@ var startupTimer = Stopwatch.StartNew();
 var builder = WebApplication.CreateBuilder(args);
 // Kept outside source control for local deployment settings and credentials.
 builder.Configuration.AddJsonFile("appsettings.dev.json", optional: true, reloadOnChange: true);
+if (builder.Environment.IsDevelopment())
+{
+    builder.Configuration.AddJsonFile("appsettings.local.json", optional: true, reloadOnChange: false);
+}
 builder.Inject();
 var maxUploadBodyBytes = builder.Configuration.GetValue<long?>("Upload:MaxRequestBodySizeBytes")
     ?? 200L * 1024 * 1024;
@@ -209,7 +213,6 @@ builder.Services.AddSingleton<IProjectAgentMarkdownIndexContextService, ProjectA
 builder.Services.AddSingleton<IImageOcrService, ImageOcrService>();
 builder.Services.AddSingleton<CodexChatService>();
 builder.Services.AddSingleton<ICodexChatService>(services => services.GetRequiredService<CodexChatService>());
-builder.Services.AddSingleton<IChatPromptSampler>(services => services.GetRequiredService<CodexChatService>());
 builder.Services.AddSingleton<ChatPromptSuggestionService>();
 builder.Services.AddSingleton<IChatGoalControl>(services => services.GetRequiredService<CodexChatService>());
 builder.Services.AddSingleton<IDshChatService, DshChatService>();

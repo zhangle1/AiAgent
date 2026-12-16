@@ -26,7 +26,7 @@ public sealed class AiModelProvider
     /// <summary>
     /// Provider 展示名称。
     /// </summary>
-    [SugarColumn(Length = 128)]
+    [SugarColumn(Length = 128, ColumnDataType = "nvarchar")]
     public string ProviderName { get; set; } = string.Empty;
 
     /// <summary>
@@ -38,7 +38,7 @@ public sealed class AiModelProvider
     /// <summary>
     /// 默认基础地址。
     /// </summary>
-    [SugarColumn(Length = 512, IsNullable = true)]
+    [SugarColumn(Length = 512, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? BaseUrl { get; set; }
 
     /// <summary>
@@ -62,7 +62,7 @@ public sealed class AiModelProvider
     /// <summary>
     /// 默认模型名称。
     /// </summary>
-    [SugarColumn(Length = 128, IsNullable = true)]
+    [SugarColumn(Length = 128, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? DefaultModel { get; set; }
 
     /// <summary>
@@ -74,7 +74,7 @@ public sealed class AiModelProvider
     /// <summary>
     /// 默认音色。
     /// </summary>
-    [SugarColumn(Length = 64, IsNullable = true)]
+    [SugarColumn(Length = 64, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? DefaultVoice { get; set; }
 
     /// <summary>
@@ -112,6 +112,6 @@ public sealed class AiModelProvider
     /// <summary>
     /// 备注。
     /// </summary>
-    [SugarColumn(Length = 512, IsNullable = true)]
+    [SugarColumn(Length = 512, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? Remark { get; set; }
 }

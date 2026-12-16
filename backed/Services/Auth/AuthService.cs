@@ -31,7 +31,10 @@ public interface IAuthService
 public sealed class AuthService : IAuthService
 {
     public const string CookieName = "aiagent_auth";
+    private const string DefaultAdministratorUsername = "superadmin";
+    private const string DefaultAdministratorPassword = "123456";
     private const int Iterations = 210_000;
+    private static bool IsValidUsernameLength(string username) => username.Length is >= 2 and <= 64;
     private readonly ISqlSugarClient _db;
     private readonly IConfiguration _configuration;
     private readonly IHostEnvironment _environment;
@@ -46,19 +49,12 @@ public sealed class AuthService : IAuthService
     {
         username = username.Trim();
         alias = NormalizeAlias(alias);
-        if (username.Length < 3 || username.Length > 64) return Task.FromResult<(AiUser?, string?)>((null, "Username must contain 3-64 characters."));
+        if (!IsValidUsernameLength(username)) return Task.FromResult<(AiUser?, string?)>((null, "账号长度须为 2–64 个字符。"));
         if (alias?.Length > 64) return Task.FromResult<(AiUser?, string?)>((null, "Alias must not exceed 64 characters."));
         if (password.Length < 6) return Task.FromResult<(AiUser?, string?)>((null, "Password must contain at least 6 characters."));
         if (_db.Queryable<AiUser>().Any(x => x.Username == username)) return Task.FromResult<(AiUser?, string?)>((null, "The username already exists."));
 
-        var salt = RandomNumberGenerator.GetBytes(16);
-        var user = new AiUser
-        {
-            Username = username,
-            Alias = alias,
-            PasswordSalt = Convert.ToBase64String(salt),
-            PasswordHash = HashPassword(password, salt)
-        };
+        var user = CreatePasswordAccount(username, password, alias, "user");
         _db.Insertable(user).ExecuteCommand();
         return Task.FromResult<(AiUser?, string?)>((user, null));
     }
@@ -161,45 +157,86 @@ public sealed class AuthService : IAuthService
         return Task.CompletedTask;
     }
 
-    public async Task EnsureInitialAdministratorAsync(CancellationToken cancellationToken)
+    public Task EnsureInitialAdministratorAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (_db.Queryable<AiUser>().Any(item => item.Role == "admin" && !item.IsDisabled)) return;
+        if (_db.Queryable<AiUser>().Any(item => item.Role == "admin" && !item.IsDisabled))
+            return Task.CompletedTask;
 
+        using var db = _db.CopyNew();
+        var generatedLocalDevelopmentPassword = false;
         var username = _configuration["Authentication:InitialAdministratorUsername"]?.Trim();
         var password = _configuration["Authentication:InitialAdministratorPassword"];
-        var generatedLocalDevelopmentPassword = false;
-
-        // Local development may start with an empty database. Never use a fixed password,
-        // and only disclose the generated one to an interactive, non-redirected terminal.
-        if (string.IsNullOrWhiteSpace(username)
-            && string.IsNullOrEmpty(password)
-            && _environment.IsDevelopment()
-            && !Console.IsErrorRedirected)
+        db.Ado.BeginTran();
+        try
         {
-            username = "superadmin";
-            password = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
-            generatedLocalDevelopmentPassword = true;
+            // Multiple instances can finish the schema checks before any administrator has been inserted.
+            var lockResult = db.Ado.GetInt("""
+                DECLARE @result int;
+                EXEC @result = sys.sp_getapplock
+                    @Resource=N'AiAgent initial administrator', @LockMode=N'Exclusive', @LockOwner=N'Transaction', @LockTimeout=15000;
+                SELECT @result;
+                """);
+            if (lockResult < 0)
+                throw new InvalidOperationException("Could not acquire the initial administrator lock.");
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!db.Queryable<AiUser>().Any(item => item.Role == "admin" && !item.IsDisabled))
+            {
+                var isEmptyPublishedDatabase = _environment.IsProduction() && !db.Queryable<AiUser>().Any();
+                if (isEmptyPublishedDatabase
+                    && (string.IsNullOrEmpty(username) || username == DefaultAdministratorUsername)
+                    && string.IsNullOrEmpty(password))
+                {
+                    username = DefaultAdministratorUsername;
+                    password = DefaultAdministratorPassword;
+                }
+                else if (string.IsNullOrEmpty(username) && string.IsNullOrEmpty(password)
+                    && _environment.IsDevelopment() && !Console.IsErrorRedirected)
+                {
+                    username = DefaultAdministratorUsername;
+                    password = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+                    generatedLocalDevelopmentPassword = true;
+                }
+
+                if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password))
+                    throw new InvalidOperationException("No usable administrator exists. To use a custom initial account or recover an existing database, set Authentication:InitialAdministratorUsername and Authentication:InitialAdministratorPassword.");
+                if (!IsValidUsernameLength(username))
+                    throw new InvalidOperationException("Authentication:InitialAdministratorUsername must contain 2-64 characters.");
+                var isEmptyDatabaseDefault = isEmptyPublishedDatabase
+                    && username == DefaultAdministratorUsername && password == DefaultAdministratorPassword;
+                var isLocalDevelopmentSixDigitPassword = _environment.IsDevelopment()
+                    && password.Length == 6 && password.All(char.IsAsciiDigit);
+                if (password.Length < 16 && !isEmptyDatabaseDefault && !isLocalDevelopmentSixDigitPassword)
+                    throw new InvalidOperationException("Authentication:InitialAdministratorPassword must contain at least 16 characters, except for exactly six numeric digits in local Development.");
+                if (db.Queryable<AiUser>().Any(item => item.Username == username))
+                    throw new InvalidOperationException("Authentication:InitialAdministratorUsername is already in use. Choose an unused username or recover an existing administrator.");
+
+                db.Insertable(CreatePasswordAccount(username, password, null, "admin")).ExecuteCommand();
+            }
+            db.Ado.CommitTran();
         }
-
-        if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
-            throw new InvalidOperationException("No usable administrator exists. Set Authentication:InitialAdministratorUsername and Authentication:InitialAdministratorPassword before first startup.");
-        var isLocalDevelopmentSixDigitPassword = _environment.IsDevelopment()
-            && password.Length == 6
-            && password.All(char.IsAsciiDigit);
-        if (password.Length < 16 && !isLocalDevelopmentSixDigitPassword)
-            throw new InvalidOperationException("Authentication:InitialAdministratorPassword must contain at least 16 characters, except for exactly six numeric digits in local Development.");
-        if (_db.Queryable<AiUser>().Any(item => item.Username == username))
-            throw new InvalidOperationException("Authentication:InitialAdministratorUsername is already in use. Choose an unused username or recover an existing administrator.");
-
-        var (created, error) = await CreateUserAsync(username, password, null, cancellationToken);
-        if (created == null) throw new InvalidOperationException(error ?? "Failed to create the initial administrator.");
-        _db.Updateable<AiUser>().SetColumns(item => item.Role == "admin").Where(item => item.Id == created.Id).ExecuteCommand();
-
+        catch
+        {
+            db.Ado.RollbackTran();
+            throw;
+        }
         if (generatedLocalDevelopmentPassword)
-        {
             Console.Error.WriteLine($"[AiAgent] Local development administrator created. Username: {username}; one-time password: {password}");
-        }
+        return Task.CompletedTask;
+    }
+
+    private static AiUser CreatePasswordAccount(string username, string password, string? alias, string role)
+    {
+        var salt = RandomNumberGenerator.GetBytes(16);
+        return new AiUser
+        {
+            Username = username,
+            Alias = alias,
+            Role = role,
+            PasswordSalt = Convert.ToBase64String(salt),
+            PasswordHash = HashPassword(password, salt)
+        };
     }
 
     private static string HashPassword(string password, byte[] salt) => Convert.ToBase64String(Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(password), salt, Iterations, HashAlgorithmName.SHA256, 32));

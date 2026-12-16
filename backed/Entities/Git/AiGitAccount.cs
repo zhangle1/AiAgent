@@ -14,13 +14,13 @@ public sealed class AiGitAccount
     [SugarColumn(Length = 32)]
     public string Provider { get; set; } = "gitee";
 
-    [SugarColumn(Length = 128)]
+    [SugarColumn(Length = 128, ColumnDataType = "nvarchar")]
     public string DisplayName { get; set; } = string.Empty;
 
-    [SugarColumn(Length = 128)]
+    [SugarColumn(Length = 128, ColumnDataType = "nvarchar")]
     public string Username { get; set; } = string.Empty;
 
-    [SugarColumn(Length = 256, IsNullable = true)]
+    [SugarColumn(Length = 256, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? Email { get; set; }
 
     [SugarColumn(ColumnDataType = "nvarchar(max)", IsNullable = true)]

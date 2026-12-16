@@ -14,7 +14,7 @@ public sealed class AiWorkCanvasNode
     [SugarColumn(IsNullable = true)] public decimal? Width { get; set; }
     [SugarColumn(IsNullable = true)] public decimal? Height { get; set; }
     [SugarColumn(IsNullable = true)] public int? ZIndex { get; set; }
-    [SugarColumn(Length = 160, IsNullable = true)] public string? TitleOverride { get; set; }
+    [SugarColumn(Length = 160, IsNullable = true, ColumnDataType = "nvarchar")] public string? TitleOverride { get; set; }
     [SugarColumn(ColumnDataType = "nvarchar(max)", IsNullable = true)] public string? DataJson { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;

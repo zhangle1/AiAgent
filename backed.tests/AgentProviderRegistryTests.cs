@@ -43,6 +43,7 @@ public sealed class AgentProviderRegistryTests
 
     [Theory]
     [InlineData("installed", true)]
+    [InlineData("directory", true)]
     [InlineData("failed", false)]
     [InlineData("missing", false)]
     public async Task SnapshotUsesOnlyConfiguredLauncherWithoutOpeningChat(string mode, bool installed)
@@ -51,7 +52,9 @@ public sealed class AgentProviderRegistryTests
         try
         {
             var windows = OperatingSystem.IsWindows();
-            var command = Path.Combine(root.FullName, windows ? "probe.cmd" : "probe.sh");
+            var launcher = windows ? (mode == "directory" ? "codex.cmd" : "probe.cmd")
+                : (mode == "directory" ? "codex" : "probe.sh");
+            var command = Path.Combine(root.FullName, launcher);
             if (mode != "missing")
             {
                 var exit = mode == "failed" ? 1 : 0;
@@ -60,7 +63,7 @@ public sealed class AgentProviderRegistryTests
                 File.WriteAllText(command, script);
                 if (!windows) File.SetUnixFileMode(command, UnixFileMode.UserRead | UnixFileMode.UserExecute);
             }
-            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Codex:Command"] = command, ["Dsh:Command"] = command, ["CodeBuddy:Command"] = command }).Build();
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Codex:Command"] = mode == "directory" ? root.FullName : command, ["Dsh:Command"] = command, ["CodeBuddy:Command"] = command }).Build();
             var registry = new AgentProviderRegistry([new CodexAgentProviderDriver(config, () => throw new InvalidOperationException("Unexpected chat execution"))]);
             var snapshot = await registry.GetCodexSnapshotAsync(default);
             if (installed)

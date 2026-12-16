@@ -261,7 +261,7 @@ function readBookDirectory(root) {
  });
  return walk(root).join('\n') + '\n' + fs.readFileSync(path.join(__dirname, 'Capacity.cs'), 'utf8');
 }
-let goal = null, turn = 0, scheduled = false, steers = 0;
+let goal = null, turn = 0, scheduled = false, steers = 0, pendingSample = null;
 const mode = () => fs.readFileSync(path.join(dir, 'mode'), 'utf8');
 const send = x => process.stdout.write(JSON.stringify(x) + '\n');
 const event = (method, params) => send({method, params});
@@ -276,12 +276,18 @@ require('readline').createInterface({input:process.stdin}).on('line', line => {
  case 'initialize': result({}); break;
  case 'thread/start': case 'thread/resume': result({thread:{id:'persistent-thread'}}); break;
  case 'thread/sample':
-   result({sourceTurnId:mode()==='sample-stale'?'t0':p.expectedTurnId,text:'请补充一段示例。'}); break;
+   if(mode()==='sample-quiet'){result({sourceTurnId:p.expectedTurnId,text:'NO_PREDICTION'});break;}
+   if (!turn) {send({id:r.id,error:{message:'The original worker owns this thread'}}); break;}
+   if (mode()==='sample-hold') {pendingSample = r.id; break;}
+   result({sourceTurnId:mode()==='sample-stale'?'t0':p.expectedTurnId,text:mode()==='sample-reporting'?'看看 `WipService.Post` 是怎么校验重复报工的。':'请补充一段示例。'}); break;
+ case 'thread/sample/cancel':
+   if (pendingSample === p.requestId) {send({id:pendingSample,error:{message:'cancelled'}}); pendingSample = null;}
+   result({}); break;
  case 'thread/goal/set':
    if(mode()==='unsupported') {send({id:r.id,error:{message:'Method not found'}}); break;}
    goal = {objective:p.objective || 'outcome',status:p.status,tokensUsed:11,timeUsedSeconds:1}; result({goal}); break;
  case 'turn/start':
-   turn++; result({turn:{id:'t1'}}); started('t1'); content('first');
+   turn++; result({turn:{id:'t1'}}); started('t1'); content(mode()==='sample-reporting'?'普通报工根据工序和派工批次校验重复提交。':mode()==='sample-quiet'?'收到，测试正常。':'first');
    if(mode()==='book' || mode()==='book-hang') content(readSelectedChapter(p.input));
    if(mode()!=='hang' && mode()!=='book-hang') done();
    break;

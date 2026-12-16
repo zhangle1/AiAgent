@@ -23,10 +23,10 @@ public sealed class AiUsageRecord
     [SugarColumn(Length = 64)]
     public string ProviderId { get; set; } = "builtin";
 
-    [SugarColumn(Length = 128, IsNullable = true)]
+    [SugarColumn(Length = 128, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? ModelId { get; set; }
 
-    [SugarColumn(Length = 256, IsNullable = true)]
+    [SugarColumn(Length = 256, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? ModelName { get; set; }
 
     public int PromptTokens { get; set; }

@@ -21,19 +21,19 @@ public sealed class AiCodeRepository
     [SugarColumn(IsNullable = true)]
     public long? GitAccountId { get; set; }
 
-    [SugarColumn(Length = 128)]
+    [SugarColumn(Length = 128, ColumnDataType = "nvarchar")]
     public string Name { get; set; } = string.Empty;
 
-    [SugarColumn(Length = 256)]
+    [SugarColumn(Length = 256, ColumnDataType = "nvarchar")]
     public string DisplayName { get; set; } = string.Empty;
 
-    [SugarColumn(Length = 512)]
+    [SugarColumn(Length = 512, ColumnDataType = "nvarchar")]
     public string RootPath { get; set; } = string.Empty;
 
     [SugarColumn(Length = 32)]
     public string SourceType { get; set; } = "local_directory";
 
-    [SugarColumn(Length = 1024, IsNullable = true)]
+    [SugarColumn(Length = 1024, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? Description { get; set; }
 
     [SugarColumn(Length = 64)]

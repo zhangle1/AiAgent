@@ -10,7 +10,7 @@ public sealed class AiWorkCanvasEdge
     [SugarColumn(Length = 64)] public string SourceNodeId { get; set; } = string.Empty;
     [SugarColumn(Length = 64)] public string TargetNodeId { get; set; } = string.Empty;
     [SugarColumn(Length = 32)] public string RelationType { get; set; } = "related_to";
-    [SugarColumn(Length = 160, IsNullable = true)] public string? Label { get; set; }
+    [SugarColumn(Length = 160, IsNullable = true, ColumnDataType = "nvarchar")] public string? Label { get; set; }
     [SugarColumn(ColumnDataType = "nvarchar(max)", IsNullable = true)] public string? MetadataJson { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;

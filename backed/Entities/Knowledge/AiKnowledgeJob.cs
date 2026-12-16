@@ -66,13 +66,13 @@ public sealed class AiKnowledgeJob
     /// <summary>
     /// 当前进度说明。
     /// </summary>
-    [SugarColumn(Length = 1024, IsNullable = true)]
+    [SugarColumn(Length = 1024, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? Message { get; set; }
 
     /// <summary>
     /// 任务失败时的错误信息。
     /// </summary>
-    [SugarColumn(Length = 1024, IsNullable = true)]
+    [SugarColumn(Length = 1024, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? ErrorMessage { get; set; }
 
     /// <summary>

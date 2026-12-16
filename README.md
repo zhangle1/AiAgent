@@ -297,11 +297,10 @@ KunBuddy 桌面客户端位于 [client/](client/README.zh-CN.md)，完整保留 
 
 历史会话支持按人员（账号及别名）筛选、按更新时间正倒序查看，并可搜索标题、项目和末条消息。列表每页读取 50 条，滚动到底部自动加载更多，支持刷新和失败重试；搜索作用于已加载会话。详情采用聊天气泡和 Markdown 表格、代码块样式，可切换消息阅读顺序；管理员查看保持只读。
 
-- 生产、测试等受控环境首次部署时，必须通过受控配置提供 `Authentication:InitialAdministratorUsername` 和 `Authentication:InitialAdministratorPassword`。两者只用于创建第一个管理员；初始化口令至少 16 个字符，不提供默认值。找不到可用管理员且缺少配置时，后端会拒绝启动，不会创建可猜测账户。
-- 仅本地 `Development` 环境可省略这两个初始化配置：当数据库没有可用管理员且启动终端未重定向时，服务会一次性创建 `superadmin`，生成 32 位随机口令并只输出到当前启动终端；口令不会写入配置、数据库明文或 HTTP 响应。该引导不适用于生产、测试等环境。
-- 本地 `Development` 环境若显式配置初始化口令，可使用恰好 6 位纯数字；其他本地口令以及生产、测试环境的口令仍至少需要 16 个字符。
-- 使用环境变量注入时，对应名称为 `Authentication__InitialAdministratorUsername` 和 `Authentication__InitialAdministratorPassword`；初始化口令应由服务账户环境或 Secret Store 提供，不要放在命令行参数、脚本、日志或版本库中。
-- 初始化成功后立即从配置文件和环境变量/Secret Store 中移除 `Authentication:InitialAdministratorPassword`。已有管理员或用户的密码不会因升级、重启或初始化检查而被重置；后续忘记密码时由现有管理员在管理配置中执行重置，若没有任何可用管理员则需按部署环境的人工账户恢复流程处理。
+- 发布版在没有任何用户的库中首次启动时，默认创建管理员 `superadmin`，初始密码为 `123456`。首次登录后请更改初始密码。
+- 仅本地 `Development` 环境可使用随机口令引导。两个初始化配置都未提供、没有可用管理员且启动终端未重定向时，会创建 `superadmin` 并仅在当前终端显示 32 位随机口令。
+- 可通过 `Authentication:InitialAdministratorUsername` 和 `Authentication:InitialAdministratorPassword` 设置自定义初始账号。自定义口令至少 16 个字符，本地 `Development` 也接受恰好 6 位纯数字。环境变量分别为 `Authentication__InitialAdministratorUsername` 和 `Authentication__InitialAdministratorPassword`。
+- 已有可用管理员时，启动检查直接通过，原有账号和密码继续有效。已有用户且没有可用管理员的发布库须显式配置恢复账号和口令。自定义初始化成功后，可从部署配置中移除初始口令。
 - 公开注册已关闭，`/register` 会返回登录页，创建新账号只能通过“设置 → 管理配置 → 用户管理”。
 - 管理员可为普通用户分配一个或多个代码项目。聊天的项目选择菜单、项目偏好保存和实际聊天请求都会使用同一授权校验，用户不能通过直接调用接口绕过项目范围。
 - 用户管理采用可搜索表格，可按账号或别名筛选；支持新增、编辑授权、重置密码、启用/停用账号，以及下载 Excel 导入模板并批量导入用户。停用或重置密码会使该用户所有现有登录会话失效；系统禁止停用自身和最后一个可用管理员。

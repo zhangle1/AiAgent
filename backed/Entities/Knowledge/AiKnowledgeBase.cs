@@ -14,19 +14,19 @@ public sealed class AiKnowledgeBase
     /// <summary>
     /// 知识库唯一名称，用于路由、目录名和业务查找。
     /// </summary>
-    [SugarColumn(Length = 128)]
+    [SugarColumn(Length = 128, ColumnDataType = "nvarchar")]
     public string Name { get; set; } = string.Empty;
 
     /// <summary>
     /// 前端展示名称。
     /// </summary>
-    [SugarColumn(Length = 256)]
+    [SugarColumn(Length = 256, ColumnDataType = "nvarchar")]
     public string DisplayName { get; set; } = string.Empty;
 
     /// <summary>
     /// 知识库说明。
     /// </summary>
-    [SugarColumn(Length = 1024, IsNullable = true)]
+    [SugarColumn(Length = 1024, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? Description { get; set; }
 
     /// <summary>

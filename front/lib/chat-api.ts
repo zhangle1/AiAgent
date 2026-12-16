@@ -535,13 +535,17 @@ export async function getChatDeliveries(sessionId: string, signal?: AbortSignal)
   return parseJson(await fetch(`/api/v1/chat/sessions/${encodeURIComponent(sessionId)}/deliveries`, { cache: "no-store", signal }));
 }
 
-export async function getChatPromptSuggestion(sessionId: string, messageId: number, signal: AbortSignal): Promise<string | null> {
-  const response = await parseJson<{ suggestion: string | null }>(await fetch(
+export type ChatPromptSuggestion = {
+  suggestion: string | null;
+  source?: "codex" | "project_starter" | "none" | "unavailable";
+};
+
+export async function getChatPromptSuggestion(sessionId: string, messageId: number, signal: AbortSignal): Promise<ChatPromptSuggestion> {
+  return parseJson<ChatPromptSuggestion>(await fetch(
     `/api/v1/chat/sessions/${encodeURIComponent(sessionId)}/prompt-suggestion`, {
       method: "POST", credentials: "include", cache: "no-store", signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ assistant_message_id: messageId }),
     },
   ));
-  return response.suggestion;
 }

@@ -13,12 +13,12 @@ public sealed class AiWorkCanvasCollaborationEvent
     [SugarColumn(Length = 32)] public string Kind { get; set; } = "";
     [SugarColumn(Length = 32)] public string Status { get; set; } = "";
     [SugarColumn(IsNullable = true, Length = 64)] public string? NodeId { get; set; }
-    [SugarColumn(IsNullable = true, Length = 160)] public string? NodeTitle { get; set; }
+    [SugarColumn(IsNullable = true, Length = 160, ColumnDataType = "nvarchar")] public string? NodeTitle { get; set; }
     [SugarColumn(IsNullable = true)] public int? Attempt { get; set; }
     [SugarColumn(IsNullable = true, Length = 32)] public string? AnnouncementCommandId { get; set; }
     [SugarColumn(IsNullable = true)] public int? AnnouncementVersion { get; set; }
-    [SugarColumn(IsNullable = true, Length = 2000)] public string? AnnouncementText { get; set; }
-    [SugarColumn(IsNullable = true, Length = 128)] public string? AnnouncementAuthor { get; set; }
+    [SugarColumn(IsNullable = true, Length = 2000, ColumnDataType = "nvarchar")] public string? AnnouncementText { get; set; }
+    [SugarColumn(IsNullable = true, Length = 128, ColumnDataType = "nvarchar")] public string? AnnouncementAuthor { get; set; }
     [SugarColumn(IsNullable = true, Length = 32)] public string? AnnouncementAgent { get; set; }
     [SugarColumn(IsNullable = true, Length = 32)] public string? FollowupId { get; set; }
     [SugarColumn(IsNullable = true, Length = 64)] public string? SubtaskProposalId { get; set; }
@@ -27,7 +27,7 @@ public sealed class AiWorkCanvasCollaborationEvent
     [SugarColumn(IsNullable = true)] public int? GoalVersion { get; set; }
     [SugarColumn(IsNullable = true, ColumnDataType = "nvarchar(max)")] public string? GoalRevisionJson { get; set; }
     [SugarColumn(IsNullable = true)] public int? MaterialsVersion { get; set; }
-    [SugarColumn(IsNullable = true, Length = 128)] public string? MaterialsAuthor { get; set; }
+    [SugarColumn(IsNullable = true, Length = 128, ColumnDataType = "nvarchar")] public string? MaterialsAuthor { get; set; }
     [SugarColumn(IsNullable = true)] public int? HandoffCount { get; set; }
     [SugarColumn(IsNullable = true, ColumnDataType = "nvarchar(max)")] public string? AcceptanceReceiptJson { get; set; }
     [SugarColumn(IsNullable = true, Length = 64)] public string? NoteId { get; set; }

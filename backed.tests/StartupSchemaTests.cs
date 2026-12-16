@@ -12,6 +12,28 @@ namespace AiAgent.Backend.Tests;
 public sealed class StartupSchemaTests(ITestOutputHelper output)
 {
     [Fact]
+    public void UnicodeMigrationTargetsMatchCodeFirstColumns()
+    {
+        var tables = typeof(ModelSchemaInitializer).Assembly.GetTypes()
+            .Select(type => (Type: type, Table: type.GetCustomAttribute<SugarTable>()))
+            .Where(entity => entity.Table is not null)
+            .ToLookup(entity => entity.Table!.TableName, entity => entity.Type);
+
+        var targets = Regex.Matches(LegacyUnicodeTextMigration.Sql, @"\(N'(ai_[a-z_]+)', N'([A-Za-z0-9]+)'\)");
+        Assert.NotEmpty(targets);
+        foreach (Match target in targets)
+        {
+            var entities = tables[target.Groups[1].Value];
+            var properties = entities.SelectMany(type => type.GetProperties())
+                .Select(property => (Property: property, Column: property.GetCustomAttribute<SugarColumn>()));
+            var mapped = Assert.Single(properties, entry =>
+                (entry.Column?.ColumnName ?? entry.Property.Name) == target.Groups[2].Value);
+            Assert.Equal(typeof(string), mapped.Property.PropertyType);
+            Assert.Equal("nvarchar", mapped.Column?.ColumnDataType);
+        }
+    }
+
+    [Fact]
     public void WarmSnapshotRequiresAStillMatchingDatabaseCatalog()
     {
         var directory = Directory.CreateTempSubdirectory("aiagent-schema-fingerprint-");
@@ -96,7 +118,9 @@ public sealed class StartupSchemaTests(ITestOutputHelper output)
 
         var transactions = adoProbe.Calls.Where(call => call != "sql").ToArray();
         Assert.Equal(new[] { "begin", "entities", "commit", "begin", "canvas", failCanvas ? "rollback" : "commit" }, transactions);
-        Assert.Equal(3, adoProbe.Calls.TakeWhile(call => call == "sql").Count());
+        Assert.Equal(5, adoProbe.Calls.TakeWhile(call => call == "sql").Count());
+        Assert.Equal(CodeProjectTextMigration.Sql, adoProbe.Statements[3]);
+        Assert.Equal(LegacyUnicodeTextMigration.Sql, adoProbe.Statements[4]);
         if (!failCanvas)
         {
             var sql = Assert.Single(adoProbe.Statements, statement => statement.Contains("ADD Participants NVARCHAR(MAX) NULL"));

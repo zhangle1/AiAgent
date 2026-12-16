@@ -25,13 +25,13 @@ public sealed class AiModel
     /// <summary>
     /// 前端展示模型名称。
     /// </summary>
-    [SugarColumn(Length = 128)]
+    [SugarColumn(Length = 128, ColumnDataType = "nvarchar")]
     public string ModelName { get; set; } = string.Empty;
 
     /// <summary>
     /// Provider 侧模型 Id 或模型名称。
     /// </summary>
-    [SugarColumn(Length = 256)]
+    [SugarColumn(Length = 256, ColumnDataType = "nvarchar")]
     public string ModelId { get; set; } = string.Empty;
 
     /// <summary>
@@ -154,6 +154,6 @@ public sealed class AiModel
     /// <summary>
     /// 备注。
     /// </summary>
-    [SugarColumn(Length = 512, IsNullable = true)]
+    [SugarColumn(Length = 512, IsNullable = true, ColumnDataType = "nvarchar")]
     public string? Remark { get; set; }
 }

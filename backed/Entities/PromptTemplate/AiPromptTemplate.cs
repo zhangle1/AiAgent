@@ -8,10 +8,10 @@ public sealed class AiPromptTemplate
     [SugarColumn(IsPrimaryKey = true, IsIdentity = true)]
     public long Id { get; set; }
 
-    [SugarColumn(Length = 120)]
+    [SugarColumn(Length = 120, ColumnDataType = "nvarchar")]
     public string Name { get; set; } = string.Empty;
 
-    [SugarColumn(Length = 320)]
+    [SugarColumn(Length = 320, ColumnDataType = "nvarchar")]
     public string Description { get; set; } = string.Empty;
 
     [SugarColumn(Length = 32)]

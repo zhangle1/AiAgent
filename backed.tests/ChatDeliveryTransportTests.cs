@@ -13,6 +13,7 @@ using System.Text.Json;
 using AiAgent.Backend.Dtos.Chat;
 using AiAgent.Backend.Entities.Auth;
 using AiAgent.Backend.Entities.Chat;
+using AiAgent.Backend.Entities.CodeRepository;
 using AiAgent.Backend.Services.Auth;
 using AiAgent.Backend.Services.Chat;
 using AiAgent.Backend.Services.Chat.Agentic;
@@ -57,6 +58,80 @@ public sealed partial class ChatCommandTests
         var wire = JsonSerializer.SerializeToUtf8Bytes(value, ChatStreamWire.Json);
         Assert.True(wire.Length < original.Length * 0.72);
         Assert.Equal(value.Content, JsonSerializer.Deserialize<AgentStreamEvent>(wire, ChatStreamWire.Json)!.Content);
+    }
+
+    [Theory]
+    [InlineData("sample-reporting", "看看工序报工的逻辑", "看看 `WipService.Post` 是怎么校验重复报工的。", "codex")]
+    [InlineData("sample-quiet", "test", "帮我梳理一下当前项目的主要模块和启动入口。", "project_starter")]
+    [InlineData("sample-quiet", "谢谢，结束了", null, "none")]
+    [InlineData("sample-stale", "test", null, "unavailable")]
+    public async Task ChatRoutesOfferOnlyCurrentPredictions(string mode, string message, string? expected, string source)
+    {
+        using var fixture = new ChatGoalTests.Fixture(mode);
+        using var codex = fixture.Service();
+        db.CodeFirst.InitTables(typeof(AiUser), typeof(AiChatDelivery), typeof(AiChatMessage), typeof(AiCodeProject), typeof(AiUserCodeProject));
+        var projectId = db.Insertable(new AiCodeProject { DisplayName = "MES fixture" }).ExecuteReturnBigIdentity();
+        db.Insertable(new AiUser { Id = user.Id, Username = user.Username }).ExecuteCommand();
+        db.Insertable(new AiUserCodeProject { UserId = user.Id, CodeProjectId = projectId }).ExecuteCommand();
+        db.Updateable<AiChatSession>().SetColumns(row => row.CodeProjectId == projectId).Where(row => row.Id == "session").ExecuteCommand();
+        using var suggestions = new ChatPromptSuggestionService(db, NullLogger<ChatPromptSuggestionService>.Instance);
+
+        object? Invoke(MethodInfo method, object?[]? args)
+        {
+            if (method.Name == nameof(IAuthService.TryGetCurrentUserAsync)) return Task.FromResult<AuthenticatedUser?>(user);
+            if (method.Name == nameof(IChatSessionService.RecordUserMessageAsync))
+                db.Insertable(new AiChatMessage { SessionId = "session", Role = "user", Content = ((ChatCompleteRequest)args![1]!).Message }).ExecuteCommand();
+            if (method.Name == nameof(IChatSessionService.RecordAssistantMessageAsync))
+                ((ChatCompleteRequest)args![1]!).SavedAssistantMessageId = db.Insertable(new AiChatMessage
+                {
+                    SessionId = "session", Role = "assistant", Content = (string)args[2]!
+                }).ExecuteReturnBigIdentity();
+            if (method.ReturnType == typeof(Task)) return Task.CompletedTask;
+            if (method.ReturnType == typeof(Task<string>)) return Task.FromResult("");
+            return null;
+        }
+
+        var sessions = Stub<IChatSessionService>(Invoke);
+        using var services = TransportServices(new ReportingEngine(codex, fixture.Root), Invoke, sessions,
+            deliveries: new ChatDeliveryService(db, sessions), suggestions: suggestions);
+        var dispatcher = services.GetRequiredService<IChatDispatcher>();
+        var request = Request("reporting");
+        request.Message = message;
+        request.Agent = "codex";
+        request.CodeProjectId = projectId;
+        request.ClientRuntimeId = "fixture-runtime";
+        request.DeliveryIntent = "queue";
+        request.PromptSuggestions = true;
+        var context = new DefaultHttpContext { RequestServices = services };
+        using var socket = new FixtureSocket(JsonSerializer.Serialize(request));
+        context.Features.Set<IHttpWebSocketFeature>(new SocketFeature(socket));
+        await new ChatWebSocketHandler(services.GetRequiredService<IAuthService>(), dispatcher).HandleClientAsync(context);
+        var events = socket.Sent.Select(line => JsonSerializer.Deserialize<AgentStreamEvent>(line, ChatStreamWire.Json)).ToArray();
+        Assert.True(events.Any(value => value?.Type == "completed"),
+            string.Join(" → ", events.Select(value => value?.DebugTrace?.Stage ?? (value?.Type == "error" ? value.Content : value?.Type))));
+        var completion = Assert.Single(events, value => value?.Type == "completed")!;
+        var messageId = ((JsonElement)completion.Metadata["assistant_message_id"]!).GetInt64();
+        Assert.True(((JsonElement)completion.Metadata["prompt_suggestion_available"]!).GetBoolean());
+        Assert.Equal(messageId, db.Queryable<AiChatMessage>().Single(row => row.Role == "assistant").Id);
+        Assert.DoesNotContain(fixture.Calls(), call => call.GetProperty("method").GetString() == "thread/sample");
+
+        var response = await CreateHttpApp(services, new DefaultHttpContext { RequestServices = services }, dispatcher)
+            .SuggestPrompt("session", new ChatPromptSuggestionRequest(messageId), default);
+        Assert.Equal(expected, response.Value?.Suggestion);
+        Assert.Equal(source, JsonSerializer.SerializeToElement(response.Value).GetProperty("source").GetString());
+        Assert.Single(fixture.Calls(), call => call.GetProperty("method").GetString() == "thread/sample");
+    }
+
+    private sealed class ReportingEngine(ICodexChatService codex, string workspace) : IChatOrchestrator
+    {
+        public Task<ChatCompleteResponse> CompleteAsync(ChatCompleteRequest request, CancellationToken token) =>
+            CompleteStreamingAsync(request, null, token);
+
+        public Task<ChatCompleteResponse> CompleteStreamingAsync(ChatCompleteRequest request, AgentStreamEventHandler? emit, CancellationToken token)
+        {
+            request.MaintenanceWorkspacePath = workspace;
+            return codex.CompleteAsync(request, emit, token);
+        }
     }
 
     [Theory]

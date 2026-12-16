@@ -8,7 +8,7 @@ public sealed class AiCodeRepositoryFile
 {
     [SugarColumn(IsPrimaryKey = true, IsIdentity = true)] public long Id { get; set; }
     public long CodeRepositoryId { get; set; }
-    [SugarColumn(Length = 1024)] public string RelativePath { get; set; } = string.Empty;
+    [SugarColumn(Length = 1024, ColumnDataType = "nvarchar")] public string RelativePath { get; set; } = string.Empty;
     [SugarColumn(Length = 32)] public string Extension { get; set; } = string.Empty;
     [SugarColumn(ColumnDataType = "nvarchar(max)")] public string Content { get; set; } = string.Empty;
     [SugarColumn(ColumnDataType = "nvarchar(max)", IsNullable = true)] public string? SymbolsJson { get; set; }

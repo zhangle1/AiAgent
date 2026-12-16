@@ -107,8 +107,25 @@ export function AdminUserManagementTable() {
 
 function CreateUserDialog({ projects, onClose, onSaved }: { projects: CodeProject[]; onClose: () => void; onSaved: (message: string) => Promise<void> }) {
   const [username, setUsername] = useState(""); const [alias, setAlias] = useState(""); const [password, setPassword] = useState(""); const [projectIds, setProjectIds] = useState<number[]>([]); const [canCommitCode, setCanCommitCode] = useState(false); const [error, setError] = useState(""); const [saving, setSaving] = useState(false);
-  const submit = async (event: React.FormEvent) => { event.preventDefault(); setSaving(true); setError(""); try { await createAdminUser({ username, alias, password, project_ids: projectIds, can_commit_code: canCommitCode }); await onSaved("用户已创建，项目授权和代码提交权限已保存。"); } catch (reason) { setError(reason instanceof Error ? reason.message : "创建用户失败。"); } finally { setSaving(false); } };
-  return <Dialog title="新增用户" description="账号用于登录，别名用于在管理页面快速识别成员。普通用户默认不能提交代码。" onClose={onClose}><form onSubmit={submit} className="space-y-4"><div className="grid gap-4 sm:grid-cols-2"><Field label="账号" value={username} onChange={setUsername} placeholder="例如：zhangsan" required /><Field label="用户别名" value={alias} onChange={setAlias} placeholder="例如：张三" /></div><Field label="初始密码" type="password" value={password} onChange={setPassword} placeholder="至少 6 位" required /><ProjectPickerWithFilter projects={projects} value={projectIds} onChange={setProjectIds} /><CodeCommitPermission value={canCommitCode} onChange={setCanCommitCode} />{error && <ErrorText message={error} />}<DialogActions onClose={onClose} saving={saving} submitText="创建用户" icon={<UserPlus size={16} />} /></form></Dialog>;
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const account = username.trim();
+    if (account.length < 2 || account.length > 64) {
+      setError("账号长度须为 2–64 个字符。");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      await createAdminUser({ username: account, alias, password, project_ids: projectIds, can_commit_code: canCommitCode });
+      await onSaved("用户已创建，项目授权和代码提交权限已保存。");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "创建用户失败。");
+    } finally {
+      setSaving(false);
+    }
+  };
+  return <Dialog title="新增用户" description="账号用于登录，别名用于在管理页面快速识别成员。普通用户默认不能提交代码。" onClose={onClose}><form onSubmit={submit} className="space-y-4"><div className="grid gap-4 sm:grid-cols-2"><Field label="账号" value={username} onChange={value => { setUsername(value); setError(""); }} placeholder="2–64 个字符，如 ab 或张三" required /><Field label="用户别名" value={alias} onChange={setAlias} placeholder="例如：张三" /></div><Field label="初始密码" type="password" value={password} onChange={setPassword} placeholder="至少 6 位" required /><ProjectPickerWithFilter projects={projects} value={projectIds} onChange={setProjectIds} /><CodeCommitPermission value={canCommitCode} onChange={setCanCommitCode} />{error && <ErrorText message={error} />}<DialogActions onClose={onClose} saving={saving} submitText="创建用户" icon={<UserPlus size={16} />} /></form></Dialog>;
 }
 
 function EditUserDialog({ user, projects, onClose, onSaved }: { user: AdminUser; projects: CodeProject[]; onClose: () => void; onSaved: (user: AdminUser, message: string) => Promise<void> }) {
