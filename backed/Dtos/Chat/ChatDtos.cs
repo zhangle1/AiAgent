@@ -9,6 +9,7 @@ namespace AiAgent.Backend.Dtos.Chat;
 public sealed class ChatCompleteRequest
 {
     [JsonIgnore] internal long? SavedAssistantMessageId { get; set; }
+    [JsonIgnore] internal bool IsBotTurn { get; set; }
     [JsonPropertyName("prompt_suggestions")] public bool PromptSuggestions { get; set; }
     [JsonIgnore] internal Services.Chat.CodexPromptSuggestionTarget? PromptSuggestionTarget { get; set; }
     [JsonPropertyName("delivery_intent")] public string? DeliveryIntent { get; set; }
@@ -131,6 +132,10 @@ public sealed class ChatCompleteRequest
     /// <summary>Reasoning effort for the selected Codex app-server model.</summary>
     [JsonPropertyName("codex_reasoning_effort")]
     public string? CodexReasoningEffort { get; set; }
+
+    [JsonPropertyName("codex_fast_mode")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CodexFastMode { get; set; }
 
     /// <summary>Execution permission mode for the local Codex CLI.</summary>
     [JsonPropertyName("codex_sandbox_mode")]

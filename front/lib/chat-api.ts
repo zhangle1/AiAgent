@@ -73,6 +73,7 @@ export type ChatCompleteRequest = {
   model_id?: string;
   codex_model_id?: string;
   codex_reasoning_effort?: string;
+  codex_fast_mode?: boolean;
   codex_sandbox_mode?: CodexSandboxMode;
   top_k?: number;
   mode?: string;

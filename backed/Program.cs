@@ -19,6 +19,7 @@ using AiAgent.Backend.Services.Admin;
 using AiAgent.Backend.Services.Usage;
 using AiAgent.Backend.Services.Memory;
 using AiAgent.Backend.Services.PromptTemplate;
+using AiAgent.Backend.Services.Bots;
 using AiAgent.Backend.Services.Push;
 using AiAgent.Backend.Services.WorkCanvas;
 using AiAgent.Backend.Services.AgentRuntime;
@@ -179,6 +180,9 @@ builder.Services.AddSingleton<ICodeRepositoryIndexProgressStore, CodeRepositoryI
 builder.Services.AddSingleton<IToolDispatcher, ToolDispatcher>();
 builder.Services.AddSingleton<IChatPromptBuilder, ChatPromptBuilder>();
 builder.Services.AddSingleton<ILlmChatClient, LlmChatClient>();
+builder.Services.AddSingleton<TeamEvents>();
+builder.Services.AddSingleton<BotService>();
+builder.Services.AddHostedService<BotWorker>();
 builder.Services.AddSingleton<ILabeledStepRunner, LabeledStepRunner>();
 builder.Services.AddSingleton<IAgentLoop, AgentLoop>();
 builder.Services.AddSingleton<INativeToolRouter, NativeToolRouter>();

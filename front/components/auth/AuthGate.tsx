@@ -7,6 +7,8 @@ import { getAuthStatus, type AuthStatus } from "@/lib/auth-api";
 import { buildLoginRedirect } from "@/lib/auth-redirect";
 import { ChatStreamProvider } from "@/components/chat/ChatStreamProvider";
 import { AppSidebar } from "@/components/layout/AppSidebar";
+import { TeamProvider } from "@/components/bots/TeamProvider";
+import { TeamWindow } from "../bots/TeamWindow";
 
 const DEFAULT_SIDEBAR_WIDTH = 296;
 const MIN_SIDEBAR_WIDTH = 240;
@@ -76,7 +78,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
       <div className={`${contentHeight} pl-0 ${sidebarCompact ? "lg:pl-14" : "lg:pl-[var(--workspace-sidebar-width)]"}`}>{children}</div>
     </div>;
   }
-  return <ChatStreamProvider key={authStatus.user_id ?? authStatus.username}>{content}</ChatStreamProvider>;
+  return <ChatStreamProvider key={authStatus.user_id ?? authStatus.username}>
+    <TeamProvider>
+      {content}
+      {!isDashboardWorkspace && pathname !== "/runtime-test" && <TeamWindow/>}
+    </TeamProvider>
+  </ChatStreamProvider>;
 }
 
 function SidebarResizeHandle({ width, onResize }: { width: number; onResize: (width: number) => void }) {

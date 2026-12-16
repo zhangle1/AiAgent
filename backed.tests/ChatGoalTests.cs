@@ -89,13 +89,17 @@ public sealed partial class ChatGoalTests
         Assert.Single(fixture.Calls(), x => x.GetProperty("method").GetString() == "turn/start");
     }
 
-    [Fact]
-    public async Task OrdinaryChatKeepsEphemeralThreadAndNeverCallsGoalMethods()
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(true, "priority")]
+    [InlineData(false, "default")]
+    public async Task OrdinaryChatKeepsEphemeralThreadAndUsesPerTurnSpeed(bool? fast, string? tier)
     {
         using var fixture = new Fixture();
         using var service = fixture.Service();
         var request = fixture.Request();
         request.CodexReasoningEffort = "high";
+        request.CodexFastMode = fast;
         var result = await service.CompleteAsync(request, null, default);
         Assert.Equal("first", result.Answer);
         Assert.Null(service.GetGoal("owner", "session"));
@@ -104,6 +108,7 @@ public sealed partial class ChatGoalTests
         Assert.True(calls.Single(x => x.GetProperty("method").GetString() == "thread/start").GetProperty("params").GetProperty("ephemeral").GetBoolean());
         var turn = Assert.Single(calls, x => x.GetProperty("method").GetString() == "turn/start");
         Assert.Equal("high", turn.GetProperty("params").GetProperty("effort").GetString());
+        Assert.Equal(tier, turn.GetProperty("params").GetProperty("serviceTierForTurn").GetString());
     }
 
     [Fact]

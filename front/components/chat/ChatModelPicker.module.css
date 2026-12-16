@@ -1,0 +1,60 @@
+.effortTrack {
+  position: absolute;
+  inset-inline: 9px;
+  height: 12px;
+  border-radius: 9999px;
+  background: linear-gradient(to right, #2563eb var(--effort-progress), #e2e8f0 var(--effort-progress));
+  pointer-events: none;
+}
+
+.effortTick {
+  position: absolute;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #94a3b8;
+  transform: translate(-50%, -50%);
+}
+
+.effortTick[data-passed="true"] {
+  background: #bfdbfe;
+}
+
+.effortInput {
+  position: relative;
+  width: 100%;
+  height: 32px;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.effortInput:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.effortInput:disabled {
+  cursor: not-allowed;
+}
+
+.effortInput::-webkit-slider-thumb {
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border: 1px solid #94a3b8;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 3px #0f172a26;
+}
+
+.effortInput::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: 1px solid #94a3b8;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 3px #0f172a26;
+}

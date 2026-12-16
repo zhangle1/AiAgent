@@ -7,6 +7,7 @@ using AiAgent.Backend.Entities.Settings;
 using AiAgent.Backend.Entities.Usage;
 using AiAgent.Backend.Entities.Memory;
 using AiAgent.Backend.Entities.PromptTemplate;
+using AiAgent.Backend.Entities.Bots;
 using AiAgent.Backend.Entities.Push;
 using AiAgent.Backend.Entities.Task;
 using AiAgent.Backend.Entities.WorkCanvas;
@@ -113,6 +114,10 @@ public sealed class ModelSchemaInitializer : IModelSchemaInitializer
             typeof(AiAgentToolClaim),
             typeof(AiPromptTemplate),
             typeof(AiPromptTemplateUserState),
+            typeof(AiBotRoom),
+            typeof(AiBotEntry),
+            typeof(AiBotRevision),
+            typeof(AiBotPatrol),
             typeof(AiMemoryItem),
             typeof(AiMemoryObservation),
             typeof(AiMemoryCandidate),
@@ -159,6 +164,25 @@ public sealed class ModelSchemaInitializer : IModelSchemaInitializer
     private void EnsureColumns()
     {
         ExecuteIndexSql("""
+IF COL_LENGTH(N'dbo.ai_bot_room', N'GroupPolicy') IS NULL
+    ALTER TABLE dbo.ai_bot_room ADD GroupPolicy VARCHAR(1024) NULL;
+IF COL_LENGTH(N'dbo.ai_bot_room', N'Participants') IS NULL
+    ALTER TABLE dbo.ai_bot_room ADD Participants NVARCHAR(MAX) NULL;
+IF COL_LENGTH(N'dbo.ai_bot_room', N'Inbox') IS NULL
+    ALTER TABLE dbo.ai_bot_room ADD Inbox NVARCHAR(MAX) NULL;
+IF COL_LENGTH(N'dbo.ai_bot_entry', N'SenderId') IS NULL
+    ALTER TABLE dbo.ai_bot_entry ADD SenderId VARCHAR(64) NULL;
+IF COL_LENGTH(N'dbo.ai_bot_entry', N'Attachments') IS NULL
+    ALTER TABLE dbo.ai_bot_entry ADD Attachments NVARCHAR(MAX) NULL;
+IF COL_LENGTH(N'dbo.ai_bot_entry', N'HistoryIds') IS NULL
+    ALTER TABLE dbo.ai_bot_entry ADD HistoryIds VARCHAR(320) NULL;
+IF COL_LENGTH(N'dbo.ai_bot_room', N'Effort') IS NULL
+    ALTER TABLE dbo.ai_bot_room ADD Effort VARCHAR(16) NULL;
+IF COL_LENGTH(N'dbo.ai_bot_entry', N'Model') IS NULL
+    ALTER TABLE dbo.ai_bot_entry ADD Model VARCHAR(256) NULL;
+IF COL_LENGTH(N'dbo.ai_bot_entry', N'Effort') IS NULL
+    ALTER TABLE dbo.ai_bot_entry ADD Effort VARCHAR(16) NULL;
+
 IF COL_LENGTH(N'dbo.ai_model', N'SupportedDimensions') IS NULL
     ALTER TABLE dbo.ai_model ADD SupportedDimensions NVARCHAR(256) NULL;
 
@@ -408,6 +432,18 @@ END
     private void EnsureIndexes()
     {
         var statements = new List<string>();
+        statements.Add("""
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_ai_bot_room_owner' AND object_id = OBJECT_ID(N'dbo.ai_bot_room'))
+    CREATE INDEX IX_ai_bot_room_owner ON dbo.ai_bot_room(UserId, ProjectId);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'UX_ai_bot_entry_request' AND object_id = OBJECT_ID(N'dbo.ai_bot_entry'))
+    CREATE UNIQUE INDEX UX_ai_bot_entry_request ON dbo.ai_bot_entry(RoomId, RequestKey);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_ai_bot_entry_room' AND object_id = OBJECT_ID(N'dbo.ai_bot_entry'))
+    CREATE INDEX IX_ai_bot_entry_room ON dbo.ai_bot_entry(RoomId, Id);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_ai_bot_entry_state' AND object_id = OBJECT_ID(N'dbo.ai_bot_entry'))
+    CREATE INDEX IX_ai_bot_entry_state ON dbo.ai_bot_entry(State, Id);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_ai_bot_revision_file' AND object_id = OBJECT_ID(N'dbo.ai_bot_revision'))
+    CREATE INDEX IX_ai_bot_revision_file ON dbo.ai_bot_revision(BotId, FileName, Id);
+""");
         statements.Add("""
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'UX_ai_chat_sidebar_pref_UserId' AND object_id = OBJECT_ID(N'dbo.ai_chat_sidebar_pref'))
     CREATE UNIQUE INDEX UX_ai_chat_sidebar_pref_UserId ON dbo.ai_chat_sidebar_pref(UserId);

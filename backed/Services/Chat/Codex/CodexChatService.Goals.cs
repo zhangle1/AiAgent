@@ -212,7 +212,9 @@ public sealed partial class CodexChatService : IChatGoalControl
                 var turnId = NextRequestId();
                 await SendAsync(_process, new { method = "turn/start", id = turnId, @params = new {
                     threadId = goal.ThreadId, clientUserMessageId = Guid.NewGuid().ToString("N"), input = BuildTurnInput(request),
-                    cwd = workspace, effort = model.ReasoningEffort, approvalPolicy = "never", sandboxPolicy = new { type = ToAppServerSandboxPolicy(_sandboxMode) }
+                    cwd = workspace, effort = model.ReasoningEffort,
+                    serviceTierForTurn = model.IsBuiltin ? GetTurnServiceTier(request.CodexFastMode) : null,
+                    approvalPolicy = "never", sandboxPolicy = new { type = ToAppServerSandboxPolicy(_sandboxMode) }
                 } }, token);
                 await ReadTurnAsync(_process, _stdout, turnId, goal.ThreadId!, state, onEvent, _turnIdleTimeout, token);
                 await Publish(await Rpc("thread/goal/get", new { threadId = goal.ThreadId }));

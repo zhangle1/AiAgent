@@ -97,6 +97,17 @@ public sealed class StartupSchemaTests(ITestOutputHelper output)
         var transactions = adoProbe.Calls.Where(call => call != "sql").ToArray();
         Assert.Equal(new[] { "begin", "entities", "commit", "begin", "canvas", failCanvas ? "rollback" : "commit" }, transactions);
         Assert.Equal(3, adoProbe.Calls.TakeWhile(call => call == "sql").Count());
+        if (!failCanvas)
+        {
+            var sql = Assert.Single(adoProbe.Statements, statement => statement.Contains("ADD Participants NVARCHAR(MAX) NULL"));
+            Assert.Contains("IF COL_LENGTH(N'dbo.ai_bot_room', N'Participants') IS NULL", sql);
+            Assert.Contains("IF COL_LENGTH(N'dbo.ai_bot_room', N'Inbox') IS NULL", sql);
+            Assert.Contains("ADD Inbox NVARCHAR(MAX) NULL", sql);
+            Assert.Contains("IF COL_LENGTH(N'dbo.ai_bot_entry', N'SenderId') IS NULL", sql);
+            Assert.Contains("ADD SenderId VARCHAR(64) NULL", sql);
+            Assert.Contains("IF COL_LENGTH(N'dbo.ai_bot_entry', N'Attachments') IS NULL", sql);
+            Assert.Contains("ADD Attachments NVARCHAR(MAX) NULL", sql);
+        }
         Assert.Equal(failCanvas ? "rollback" : "sql", adoProbe.Calls.Last());
     }
 

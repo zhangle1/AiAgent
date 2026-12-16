@@ -329,6 +329,13 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
         _ => effort
     };
 
+    private static string? GetTurnServiceTier(bool? fastMode) => fastMode switch
+    {
+        true => "priority",
+        false => "default",
+        null => null
+    };
+
     private void ReapExpiredLeases()
     {
         lock (_leaseSync) RemoveExpiredLeasesUnsafe(DateTime.UtcNow);
@@ -440,7 +447,7 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
     private async Task<ChatCompleteResponse> CompleteWithExecAsync(ChatCompleteRequest request, CodexResolvedModel model, string workspacePath, string sandboxMode, AgentStreamEventHandler? onEvent, CodexRequestDiagnostics diagnostics, CancellationToken cancellationToken)
     {
         var profileName = model.ProfileName ?? throw new InvalidOperationException("A Codex CLI profile is required.");
-        var useSessionHistory = request.CommandId?.StartsWith(ChatCommandStore.CanvasCollaborationCommandPrefix, StringComparison.Ordinal) != true;
+        var useSessionHistory = !request.IsBotTurn && request.CommandId?.StartsWith(ChatCommandStore.CanvasCollaborationCommandPrefix, StringComparison.Ordinal) != true;
         await diagnostics.StepAsync("codex_session_resume", ct: cancellationToken);
         var previousSessionId = useSessionHistory ? GetExecSessionId(request.RuntimeUserId, request.SessionId, profileName) : null;
         diagnostics.Resume(!string.IsNullOrWhiteSpace(previousSessionId));
@@ -452,7 +459,7 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
         await diagnostics.StepAsync("codex_profile_config", "completed", cancellationToken);
         await diagnostics.StepAsync("codex_process_start", ct: cancellationToken);
         // Only explicitly enabled profiles receive original images; paths were resolved from owned attachment IDs.
-        using var process = StartCodexExec(CreateExecStartInfo(command, workspacePath, model, sandboxMode, previousSessionId, request.LocalImagePaths));
+        using var process = StartCodexExec(CreateExecStartInfo(command, workspacePath, model, sandboxMode, previousSessionId, request.LocalImagePaths, request.IsBotTurn));
         using var processCleanup = new CodexProcessCleanup(process);
         diagnostics.Fact("pid", process.Id);
         await diagnostics.StepAsync("codex_process_start", "completed", cancellationToken);
@@ -555,7 +562,7 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
         };
     }
 
-    internal static ProcessStartInfo CreateExecStartInfo(string command, string workspacePath, CodexResolvedModel model, string sandboxMode, string? previousSessionId, IEnumerable<string> imagePaths)
+    internal static ProcessStartInfo CreateExecStartInfo(string command, string workspacePath, CodexResolvedModel model, string sandboxMode, string? previousSessionId, IEnumerable<string> imagePaths, bool ephemeral = false)
     {
         var profileName = model.ProfileName ?? throw new InvalidOperationException("A Codex CLI profile is required.");
         var modelId = model.AppServerModelId;
@@ -577,6 +584,7 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
         startInfo.ArgumentList.Add(profileName);
         AddExecutionPermissionArguments(startInfo, sandboxMode);
         startInfo.ArgumentList.Add("exec");
+        if (ephemeral) startInfo.ArgumentList.Add("--ephemeral");
         string? resumeSessionId = null;
         if (string.IsNullOrWhiteSpace(previousSessionId))
         {
@@ -1289,6 +1297,7 @@ public sealed partial class CodexChatService : ICodexChatService, IDisposable
                         input = BuildTurnInput(request),
                         cwd = workspacePath,
                         effort = model.ReasoningEffort,
+                        serviceTierForTurn = model.IsBuiltin ? GetTurnServiceTier(request.CodexFastMode) : null,
                         approvalPolicy = "never",
                         sandboxPolicy = new { type = ToAppServerSandboxPolicy(_sandboxMode) }
                     }

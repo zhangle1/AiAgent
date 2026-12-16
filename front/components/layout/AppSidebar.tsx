@@ -13,6 +13,7 @@ import { getCodeProjects } from "@/lib/code-repository-api";
 import type { CodeProject } from "@/lib/code-repository-types";
 import { archiveSession, getChatSidebarPreference, listProjectSessionPreferences, listSessions, renameSession, updateChatSidebarPreference, updateProjectSessionPreference, updateSessionMetadata, type ChatSidebarPreference, type ProjectListSortMode, type ProjectSessionPreference, type ProjectSessionSortMode, type SessionSummary } from "@/lib/session-api";
 import { SidebarSessionLink } from "./SidebarSessionLink";
+import { BotSidebar } from "@/components/bots/BotSidebar";
 import { CodexQuotaButton } from "@/components/layout/CodexQuotaButton";
 import { EnterpriseIssuePicker } from "@/components/tasks/EnterpriseIssuePicker";
 import { createProjectTaskChatHandoff } from "@/lib/project-task-api";
@@ -334,6 +335,7 @@ export function AppSidebar({ compact = false, authStatus, resizeHandle }: { comp
           <button type="button" onClick={() => { router.push(newChatPath()); setMobileOpen(false); }} className="mx-1 flex h-9 shrink-0 items-center gap-2 rounded-lg px-2 text-sm font-medium text-slate-700 transition hover:bg-blue-50 hover:text-blue-700"><Edit3 size={15}/>新聊天</button>
           <button type="button" onClick={() => setIssuePickerOpen(true)} className="mx-1 flex h-9 shrink-0 items-center gap-2 rounded-lg px-2 text-sm font-medium text-blue-700 transition hover:bg-blue-50"><CheckSquare size={15}/>处理码云任务</button>
       <div className="workspace-scroll mt-2 min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
+        <BotSidebar projects={projects} onNavigate={() => setMobileOpen(false)} />
         <label className="relative mx-1 block">
           <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
           <input value={projectSearch} onChange={(event) => setProjectSearch(event.target.value)} placeholder="搜索项目" aria-label="搜索项目" className="h-8 w-full rounded-lg border border-slate-200 bg-white pl-8 pr-2 text-xs text-slate-700 outline-none transition placeholder:text-slate-400 focus:border-blue-300 focus:ring-2 focus:ring-blue-100" />

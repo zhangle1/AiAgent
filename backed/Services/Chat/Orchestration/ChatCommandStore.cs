@@ -13,10 +13,11 @@ using SqlSugar;
 namespace AiAgent.Backend.Services.Chat;
 
 /// <summary>Durable at-most-once admission. Interrupted commands are never executed again.</summary>
-public sealed class ChatCommandStore(ISqlSugarClient database)
+public sealed class ChatCommandStore(ISqlSugarClient database, Bots.TeamEvents? teamEvents = null)
 {
     internal const string CanvasCollaborationCommandPrefix = "canvas-collaboration-";
     private readonly ISqlSugarClient _database = database;
+    private void NotifyActivity(long? project) => teamEvents?.Activity(project);
     private static readonly string InstanceId = Guid.NewGuid().ToString("N");
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly ConcurrentDictionary<string, LiveCommand> Active = new();
@@ -75,7 +76,12 @@ public sealed class ChatCommandStore(ISqlSugarClient database)
                 Id = id, SessionId = request.SessionId, Fingerprint = fingerprint, InstanceId = InstanceId, Status = "running",
                 ProjectIdsJson = JsonSerializer.Serialize(projectIds), ProviderStartCount = trackCanvasStarts ? 0 : null
             };
-            try { db.Insertable(row).ExecuteCommand(); return new Lease(this, row, true, trackCanvasStarts); }
+            try
+            {
+                db.Insertable(row).ExecuteCommand();
+                NotifyActivity(session.CodeProjectId);
+                return new Lease(this, row, true, trackCanvasStarts, session.CodeProjectId);
+            }
             catch
             {
                 // Only a verified winning row makes an insert failure a duplicate.
@@ -96,7 +102,7 @@ public sealed class ChatCommandStore(ISqlSugarClient database)
         return lease.Cancel();
     }
 
-    public sealed class Lease(ChatCommandStore store, AiChatCommand row, bool owner, bool trackCanvasStarts = false) : IDisposable
+    public sealed class Lease(ChatCommandStore store, AiChatCommand row, bool owner, bool trackCanvasStarts = false, long? project = null) : IDisposable
     {
         public bool IsOwner => owner;
         private bool terminal;
@@ -131,6 +137,7 @@ public sealed class ChatCommandStore(ISqlSugarClient database)
                     db.Updateable<AiChatCommand>().SetColumns(x => x.Status == outcome).Where(x => x.Id == row.Id).ExecuteCommand();
                     db.Ado.CommitTran();
                     terminal = true;
+                    store.NotifyActivity(project);
                 }
                 catch { db.Ado.RollbackTran(); throw; }
             }
@@ -177,6 +184,7 @@ public sealed class ChatCommandStore(ISqlSugarClient database)
             using var db = store._database.CopyNew();
             db.Updateable<AiChatCommand>().SetColumns(x => x.Status == status).Where(x => x.Id == row.Id).ExecuteCommand();
             terminal = true;
+            store.NotifyActivity(project);
         }
         public async Task ReplayAsync(AgentStreamEventHandler emit, CancellationToken token)
         {

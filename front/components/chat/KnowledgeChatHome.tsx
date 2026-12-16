@@ -12,9 +12,11 @@ import { ChatCollaborationDialog } from "@/components/chat/ChatCollaborationDial
 import { formatOntologyContext, ontologyApi } from "@/lib/ontology-api";
 import type { OntologyAttachment, OntologyModel, OntologySummary } from "@/lib/ontology-types";
 import { ChatComposerMenu } from "@/components/chat/ChatComposerMenu";
+import { ChatModelPicker, ChatModelPickerButton, type ChatModelGroup, type ChatModelProvider } from "@/components/chat/ChatModelPicker";
 import { useChatPromptSuggestion } from "@/components/chat/useChatPromptSuggestion";
 import { ChatDrawingDialog } from "@/components/chat/ChatDrawingDialog";
 import { ChatMessageNavigation } from "@/components/chat/ChatMessageNavigation";
+import { chatSurface, nearChatBottom, submitChatOnEnter } from "./ChatSurface";
 import type { ChatGoalRequest } from "@/lib/chat-goal-types";
 import { getChatClipboardFiles, isChatImageFile } from "@/lib/chat-clipboard";
 
@@ -22,7 +24,7 @@ import { memo, type FormEvent, type ReactNode, useCallback, useEffect, useLayout
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Activity, ArrowUp, BookOpen, Bot, Braces, Check, ChevronDown, ChevronRight, Copy, Eye, FileCode2, FileText, FolderSearch, Globe2, ListTodo, Loader2, Menu, Mic, PanelRight, Plus, RefreshCw, Search, ShieldAlert, ShieldCheck, Sparkles, Square, Terminal, UserRound, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Activity, ArrowUp, BookOpen, Braces, Check, ChevronDown, ChevronRight, Copy, Eye, FileCode2, FileText, FolderSearch, Globe2, ListTodo, Loader2, Menu, Mic, Plus, RefreshCw, Search, ShieldAlert, ShieldCheck, Sparkles, Square, Terminal, UserRound, X, ZoomIn, ZoomOut } from "lucide-react";
 import { chatImagePreviewUrl, deleteChatFile, deleteChatImage, persistedChatImageUrl, uploadChatDrawing, uploadChatFile, uploadChatImage, type ChatDebugTraceEvent, type ChatFileAttachment, type ChatImageAttachment, type ChatStreamEvent, type CodexSandboxMode } from "@/lib/chat-api";
 import { ChatDeliveryQueue } from "./ChatDeliveryQueue";
 import { getChatRetryAction, useChatStreams, type ChatStreamRecord, type ObservedChatDelivery } from "@/components/chat/ChatStreamProvider";
@@ -301,8 +303,9 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   const [selectedModelId, setSelectedModelId] = useState("");
   const [selectedCodexModelId, setSelectedCodexModelId] = useState("");
   const [selectedCodexReasoningEffort, setSelectedCodexReasoningEffort] = useState("");
+  const [codexFastMode, setCodexFastMode] = useState<boolean>();
   const [selectedCodexSandboxMode, setSelectedCodexSandboxMode] = useState<CodexSandboxMode>("full-access");
-  const [selectedAgentId, setSelectedAgentId] = useState<"codex" | "deepseek-harness" | "codebuddy" | "">("");
+  const [selectedAgentId, setSelectedAgentId] = useState<ChatModelProvider>("codex");
   const [goalRequest, setGoalRequest] = useState<ChatGoalRequest | undefined>();
   const [goalSubmission, setGoalSubmission] = useState(0);
   const [agentProviders, setAgentProviders] = useState<AgentProviderEnvironment[]>([]);
@@ -342,7 +345,8 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   const [collaborationOpen, setCollaborationOpen] = useState(false);
   useEffect(() => { setCollaborationOpen(false); }, [selectedProjectId, activeSessionId]);
   const [visualizationActivation, setVisualizationActivation] = useState(0);
-  const [mobilePicker, setMobilePicker] = useState<"model" | "knowledge-scope" | "project" | null>(null);
+  const [mobilePicker, setMobilePicker] = useState<"knowledge-scope" | "project" | null>(null);
+  const [modelPickerAnchor, setModelPickerAnchor] = useState<HTMLButtonElement | null>(null);
   const [slashProjectCommand, setSlashProjectCommand] = useState<SlashProjectCommand | null>(null);
   const [projectReferenceOptions, setProjectReferenceOptions] = useState<CodeProjectReference[]>([]);
   const [projectReferenceLoading, setProjectReferenceLoading] = useState(false);
@@ -473,9 +477,9 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
     if (!keepOpen) focusComposerAt(0);
   }
   const selectedCodeRepositoryNames = selectedProject?.repositories.map((repository) => repository.name) ?? [];
-  const currentModel = llmModels.find((model) => model.id === selectedModelId) ?? llmModels[0] ?? null;
   const codexModels = codexModelPolicy?.models.filter((model) => codexModelPolicy.allowed_model_ids.includes(model.id)) ?? [];
   const currentCodexModel = codexModels.find((model) => model.id === selectedCodexModelId) ?? codexModels[0] ?? null;
+  const canUseCodexFast = selectedAgentId === "codex" && currentCodexModel?.is_builtin === true && !currentCodexModel.profile_name;
   const goalDisabledReason = !effectiveProjectId ? "先选择项目后可使用目标模式" : selectedAgentId !== "codex" ? "选择 Codex 本地后可使用" : !currentCodexModel ? "正在读取可用的 Codex 模型" : currentCodexModel.profile_name ? "当前 exec 模型不支持目标模式" : undefined;
   const imageInput = selectedAgentId === "codex" ? (currentCodexModel?.image_input ?? "none") : "none";
   const canAttachImages = imageInput === "native" && imageOcrPolicy?.native_image_input_enabled === true;
@@ -489,8 +493,30 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
     const modelEfforts = currentCodexModel.reasoning_efforts ?? [];
     return modelEfforts.length > 0 ? policyEfforts.filter((effort) => modelEfforts.includes(effort)) : policyEfforts;
   }, [codexModelPolicy?.allowed_reasoning_efforts, currentCodexModel]);
-  const mobileModelLabel = selectedAgentId === "codex" ? `${currentCodexModel?.name ?? "Auto"}${currentCodexModel?.supports_reasoning_effort && selectedCodexReasoningEffort ? ` · ${codexReasoningEffortLabel(selectedCodexReasoningEffort)}` : ""}` : currentModel?.name || currentModel?.model || "Auto";
   const selectedAgentProvider = agentProviders.find((provider) => provider.id === selectedAgentId) ?? null;
+  const codexProvider = agentProviders.find(provider => provider.id === "codex");
+  const modelGroups: ChatModelGroup[] = [
+    {
+      id: "codex", label: "Codex 本地",
+      models: codexModels.map(model => ({ id: model.id, label: model.name, description: model.description })),
+      fixedModelId: codexModelPolicy?.allow_chat_model_override === false ? codexModelPolicy.default_model_id : undefined,
+      unavailable: agentProviders.length > 0 && !codexProvider?.chat_supported ? codexProvider?.message || "当前 Codex 环境不可用。" : undefined,
+    },
+    {
+      id: "", label: "云端模型",
+      models: [{ id: "", label: "默认云端模型" }, ...llmModels.map(model => ({ id: model.id, label: model.name || model.model, description: model.model }))],
+    },
+  ];
+  const activeModelId = selectedAgentId === "codex" ? currentCodexModel?.id ?? "" : selectedAgentId === "" ? selectedModelId : "";
+  const activeModelGroup = modelGroups.find(group => group.id === selectedAgentId);
+  const modelPickerButton = <ChatModelPickerButton
+    provider={selectedAgentId}
+    label={activeModelGroup?.models.find(model => model.id === activeModelId)?.label ?? activeModelGroup?.label ?? "选择模型"}
+    effort={selectedAgentId === "codex" && codexReasoningEfforts.includes(selectedCodexReasoningEffort) ? codexReasoningEffortLabel(selectedCodexReasoningEffort) : undefined}
+    fast={canUseCodexFast && codexFastMode}
+    open={Boolean(modelPickerAnchor)}
+    onOpen={button => { setOpenContextPicker(null); setModelPickerAnchor(button); }}
+  />;
   const sessionStreams = useMemo(() => Object.values(streams).filter((stream) => stream.sessionId === activeSessionId), [activeSessionId, streams]);
   const projections = useMemo(() => new WeakMap<ChatStreamEvent, StreamProjection>(), [t]);
   const displayMessages = useMemo(() => mergeStreamMessages(messages, sessionStreams, t, projections), [messages, sessionStreams, t, projections]);
@@ -549,7 +575,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
           setCodexModelPolicy(policy);
           setImageOcrPolicy(imagePolicy);
           setSelectedCodexModelId((current) => policy.allow_chat_model_override && policy.allowed_model_ids.includes(current) ? current : policy.default_model_id);
-          setSelectedCodexReasoningEffort((current) => current || policy.default_reasoning_effort);
+          setSelectedCodexReasoningEffort(current => policy.allow_chat_reasoning_effort_override !== false && current ? current : policy.default_reasoning_effort);
         })
         .catch(() => {
           if (!active || requestGeneration !== generation) return;
@@ -831,7 +857,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
         return defaultKnowledgeBase ? [defaultKnowledgeBase.name] : [];
       });
       setCodeProjects(projectRows);
-      setSelectedAgentId(embedded && embeddedCodexModelId ? "codex" : settings.ui.preferred_agent === "codebuddy" ? "codebuddy" : settings.ui.preferred_agent === "none" ? "" : "codex");
+      setSelectedAgentId(embedded && embeddedCodexModelId ? "codex" : settings.ui.preferred_agent === "none" ? "" : "codex");
       setSelectedProjectId((current) => current ?? requestedProjectId ?? null);
       setCatalog(settings.catalog);
 
@@ -942,10 +968,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
       }
     }
     if (event.nativeEvent.isComposing || !slashProjectCommand) {
-      if (event.key === "Enter" && !event.shiftKey) {
-        event.preventDefault();
-        event.currentTarget.closest("form")?.requestSubmit();
-      }
+      submitChatOnEnter(event);
       return;
     }
     if (event.key === "Escape") {
@@ -1232,6 +1255,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
         model_id: selectedAgentId === "codex" ? undefined : selectedModelId || undefined,
         codex_model_id: selectedAgentId === "codex" ? selectedCodexModelId || undefined : undefined,
         codex_reasoning_effort: selectedAgentId === "codex" && currentCodexModel?.supports_reasoning_effort ? selectedCodexReasoningEffort || undefined : undefined,
+        codex_fast_mode: canUseCodexFast ? codexFastMode : undefined,
         codex_sandbox_mode: selectedAgentId === "codex" ? selectedCodexSandboxMode : undefined,
         top_k: 6,
         mode: "chat",
@@ -1582,8 +1606,8 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   }
 
   return (
-    <main className="flex h-full min-h-0 flex-col overflow-hidden bg-[radial-gradient(circle_at_50%_-20%,#eff6ff_0,transparent_38%),#f8fafc]">
-      <header className="relative z-[80] flex h-14 shrink-0 items-center justify-between border-b border-slate-200/80 bg-white/75 px-3 backdrop-blur-xl lg:h-16 lg:px-5">
+    <main className={chatSurface.main}>
+      <header className={chatSurface.header}>
         <div className="flex min-w-0 items-center gap-2 lg:gap-3">
           <button type="button" onClick={() => window.dispatchEvent(new Event("aiagent:mobile-drawer-toggle"))} className="grid h-10 w-10 place-items-center rounded-xl text-slate-600 hover:bg-slate-100 lg:hidden" aria-label="打开工作台抽屉">
             <Menu size={20} />
@@ -1631,8 +1655,8 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
       </header>
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-4 py-5 sm:px-7">
-          <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col">
+        <section className={chatSurface.panel}>
+          <div className={chatSurface.column}>
             {displayMessages.length === 0 ? (
               <EmptyState title={t("chat.heroTitle")} />
             ) : (
@@ -1640,8 +1664,8 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
               <div ref={messagesScrollRef} onScroll={(event) => {
                 const container = event.currentTarget;
                 if (activeSessionIdRef.current) scrollPositionsRef.current.set(activeSessionIdRef.current, container.scrollTop);
-                shouldStickToBottomRef.current = container.scrollHeight - container.scrollTop - container.clientHeight < 96;
-              }} className="workspace-scroll min-h-0 min-w-0 flex-1 space-y-5 overflow-y-auto pb-6 pl-10 pt-4">
+                shouldStickToBottomRef.current = nearChatBottom(container);
+              }} className={chatSurface.history}>
                 {displayMessages.map((message, index) => {
                   const failed = message.status === "error" && message.id.startsWith("stream:") ? streams[message.id.slice("stream:".length)] : undefined;
                   const dismissFailure = () => {
@@ -1721,7 +1745,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
                 if (files.length === 0) return;
                 addAttachments(files);
               }}
-              className={`relative mt-auto shrink-0 rounded-[24px] border border-slate-200 bg-white/95 px-2 py-2 shadow-[0_18px_46px_rgba(15,23,42,0.12)] backdrop-blur-xl transition focus-within:border-blue-300 focus-within:shadow-[0_20px_52px_rgba(37,99,235,0.15)] lg:mb-4 lg:rounded-2xl lg:px-4 lg:py-3 ${composerExpanded ? "lg:rounded-2xl" : ""}`}
+              className={`mt-auto ${chatSurface.composer} ${composerExpanded ? "lg:rounded-2xl" : ""}`}
             >
               {showOntologyCommand && <div className="absolute bottom-full left-0 z-50 mb-2 w-72 max-w-full rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
                 <button type="button" className="flex w-full items-center gap-2 rounded-lg bg-blue-50 px-3 py-2 text-left text-sm text-blue-800 focus-visible:outline-blue-600" onMouseDown={event => event.preventDefault()} onClick={selectOntologyCommand}>
@@ -1810,7 +1834,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
                 </button>
                 {selectedAgentId === "codex" && <CodexExecutionPermissionControl mode={selectedCodexSandboxMode} onChange={setSelectedCodexSandboxMode} mobile />}
                 <div className="min-w-0 flex-1" />
-                <button type="button" onClick={() => setMobilePicker("model")} className="flex h-9 min-w-0 max-w-[140px] items-center gap-1 rounded-xl px-1.5 text-[12px] text-slate-600 hover:bg-slate-100" aria-label="选择模型"><span className="truncate">{mobileModelLabel}</span><ChevronDown size={13} className="shrink-0" /></button>
+                {modelPickerButton}
                 <button type="button" className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-blue-700 hover:bg-blue-50" aria-label={t("chat.voiceInput")}><Mic size={18} /></button>
                 {sending ? <button type="button" disabled={stopping} onClick={stopGenerating} className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-rose-600 text-white" aria-label={stopping ? "正在停止" : "停止生成"}>{stopping ? <Loader2 size={14} className="animate-spin" /> : <Square size={14} fill="currentColor" />}</button>
                   : <button type="submit" disabled={!canSubmitComposer} className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-blue-600 text-white disabled:bg-slate-300" aria-label={t("chat.send")}><ArrowUp size={17} /></button>}
@@ -1827,16 +1851,6 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
                     <span className="min-w-0 flex-1 truncate">{selectedProject?.display_name || "选择项目"}</span>
                     <ChevronDown size={13} className="shrink-0" />
                   </button>}
-                  <label className="flex min-w-0 flex-1 items-center gap-1 rounded-xl bg-slate-100 px-2.5 text-[12px] text-slate-600">
-                    <Bot size={14} className="shrink-0 text-violet-600" />
-                    <select value={selectedAgentId} onChange={(event) => setSelectedAgentId(event.target.value as "codex" | "deepseek-harness" | "codebuddy" | "")} className="min-w-0 flex-1 truncate bg-transparent outline-none" aria-label="选择智能体">
-                      <option value="">云端模型</option>
-                      <option value="codex">Codex 本地</option>
-                      <option value="deepseek-harness" disabled={!agentProviders.some((provider) => provider.id === "deepseek-harness" && provider.chat_supported)}>
-                        DeepSeek Harness
-                      </option>
-                    </select>
-                  </label>
                 </div>
               )}
               <InlineReferenceComposer value={input} cursor={composerCursor} placeholder={t("chat.placeholderShort")} className="hidden min-h-[56px] px-1 pt-1 text-[14px] leading-6 lg:block" onValueChange={handleComposerChange} onCursorChange={handleComposerCursorChange} onFocus={handleComposerFocus} onKeyDown={handleComposerKeyDown} onRemove={removeInlineReference} onOpenDocument={openProjectMarkdownDocument} suggestion={promptSuggestions.suggestion} onCompositionStart={promptSuggestions.dismiss} />
@@ -1897,54 +1911,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
                     onToggleOpen={() => setOpenContextPicker((current) => (current === "project" ? null : "project"))}
                     onToggle={(id) => changeProject(selectedProjectId === Number(id) ? null : Number(id))}
                   />}
-                  <label className={`hidden h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 text-[12px] font-medium sm:inline-flex ${selectedProjectId ? "text-violet-700 hover:bg-violet-50" : "text-slate-400"}`} title={selectedAgentProvider?.message || "选择本地编码代理"}>
-                    <Bot size={15} />
-                    <select value={selectedAgentId} onChange={(event) => setSelectedAgentId(event.target.value as "codex" | "deepseek-harness" | "codebuddy" | "")} className="max-w-[150px] truncate bg-transparent outline-none">
-                      <option value="">不接管</option>
-                      <option value="codex">Codex 本地</option>
-                      <option value="deepseek-harness" disabled={!agentProviders.some((provider) => provider.id === "deepseek-harness" && provider.chat_supported)}>
-                        DeepSeek Harness
-                      </option>
-                      <option value="codebuddy" disabled>
-                        CodeBuddy CLI（待适配）
-                      </option>
-                    </select>
-                  </label>
-                  {selectedAgentId === "codex" && (
-                    <label className="hidden h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 text-[12px] text-violet-700 hover:bg-violet-50 sm:inline-flex" title={currentCodexModel?.description || "管理员未配置可用 Codex 模型"}>
-                      <Bot size={15} />
-                      <select value={selectedCodexModelId} onChange={(event) => { setSelectedCodexModelId(event.target.value); onEmbeddedCodexModelChange?.(event.target.value); }} disabled={codexModels.length === 0 || codexModelPolicy?.allow_chat_model_override === false} className="max-w-[180px] truncate bg-transparent outline-none disabled:cursor-not-allowed">
-                        {codexModels.map((model) => (
-                          <option key={model.id} value={model.id}>
-                            {model.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-                  {selectedAgentId === "codex" && currentCodexModel?.supports_reasoning_effort && (
-                    <label className="hidden h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 text-[12px] text-violet-700 hover:bg-violet-50 sm:inline-flex" title="Codex reasoning effort">
-                      <span className="text-[11px] text-violet-500">推理</span>
-                      <select value={selectedCodexReasoningEffort} onChange={(event) => setSelectedCodexReasoningEffort(event.target.value)} disabled={codexReasoningEfforts.length === 0 || codexModelPolicy?.allow_chat_reasoning_effort_override === false} className="max-w-[90px] truncate bg-transparent outline-none disabled:cursor-not-allowed">
-                        {codexReasoningEfforts.map((effort) => (
-                          <option key={effort} value={effort}>
-                            {codexReasoningEffortLabel(effort)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-                  <label className={`hidden h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 text-[12px] text-slate-600 hover:bg-slate-100 ${selectedAgentId === "codex" ? "" : "sm:inline-flex"}`}>
-                    <PanelRight size={15} />
-                    <select value={selectedModelId} onChange={(event) => setSelectedModelId(event.target.value)} disabled={llmModels.length === 0} className="max-w-[170px] truncate bg-transparent outline-none" title={currentModel?.model || currentModel?.name}>
-                      <option value="">{t("chat.noModel")}</option>
-                      {llmModels.map((model) => (
-                        <option key={model.id} value={model.id}>
-                          {model.name || model.model}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  {modelPickerButton}
                   <button type="button" className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100" aria-label={t("chat.voiceInput")}>
                     <Mic size={16} />
                   </button>
@@ -1953,7 +1920,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
                       {stopping ? <Loader2 size={15} className="animate-spin" /> : <Square size={15} fill="currentColor" />}
                     </button>
                   ) : (
-                    <button type="submit" disabled={!canSubmitComposer} className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm shadow-blue-200 transition hover:bg-blue-700 disabled:bg-slate-300" aria-label={t("chat.send")}>
+                    <button type="submit" disabled={!canSubmitComposer} className={chatSurface.send} aria-label={t("chat.send")}>
                       <ArrowUp size={17} />
                     </button>
                   )}
@@ -1995,54 +1962,41 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
         }}
       />
       <MobileOptionSheet
-        open={mobilePicker === "model" || mobilePicker === "project"}
-        title={mobilePicker === "model" ? "选择模型" : "选择项目"}
-        items={
-          mobilePicker === "model"
-            ? selectedAgentId === "codex"
-              ? codexModels.map((model) => ({
-                  id: model.id,
-                  label: model.name,
-                  description: model.description || "Codex 本地模型",
-                  badge: "推理",
-                }))
-              : [
-                  {
-                    id: "",
-                    label: "Auto",
-                    description: "根据任务自动选择默认模型",
-                    badge: "智能",
-                  },
-                  ...llmModels.map((model) => ({
-                    id: model.id,
-                    label: model.name || model.model,
-                    description: model.model,
-                    badge: "推理",
-                  })),
-                ]
-            : [
-                {
-                  id: "",
-                  label: "不绑定项目",
-                  description: "发起通用对话，不附带代码库上下文",
-                },
-                ...codeProjects.map((project) => ({
-                  id: String(project.id),
-                  label: project.display_name,
-                  description: `${project.repository_count} 个代码库 · ${project.root_path}`,
-                })),
-              ]
-        }
-        selectedId={mobilePicker === "model" ? (selectedAgentId === "codex" ? selectedCodexModelId : selectedModelId) : selectedProjectId ? String(selectedProjectId) : ""}
+        open={mobilePicker === "project"}
+        title="选择项目"
+        items={[
+          { id: "", label: "不绑定项目", description: "发起通用对话，不附带代码库上下文" },
+          ...codeProjects.map(project => ({
+            id: String(project.id),
+            label: project.display_name,
+            description: `${project.repository_count} 个代码库 · ${project.root_path}`,
+          })),
+        ]}
+        selectedId={selectedProjectId ? String(selectedProjectId) : ""}
         onClose={() => setMobilePicker(null)}
-        onSelect={(id) => {
-          if (mobilePicker === "model") {
-            if (selectedAgentId === "codex") { setSelectedCodexModelId(id); onEmbeddedCodexModelChange?.(id); }
-            else setSelectedModelId(id);
-          } else changeProject(id ? Number(id) : null);
-          setMobilePicker(null);
-        }}
+        onSelect={id => { changeProject(id ? Number(id) : null); setMobilePicker(null); }}
       />
+      {modelPickerAnchor && <ChatModelPicker
+        anchor={modelPickerAnchor}
+        groups={modelGroups}
+        activeProvider={selectedAgentId}
+        activeModelId={activeModelId}
+        reasoning={{
+          options: codexReasoningEfforts.map(id => ({ id, label: codexReasoningEffortLabel(id) })),
+          selected: selectedCodexReasoningEffort,
+          locked: codexModelPolicy?.allow_chat_reasoning_effort_override === false,
+          onSelect: setSelectedCodexReasoningEffort,
+        }}
+        fast={canUseCodexFast ? { enabled: codexFastMode === true, onToggle: () => setCodexFastMode(enabled => !enabled) } : undefined}
+        onSelect={(provider, modelId) => {
+          setSelectedAgentId(provider);
+          if (provider === "codex") {
+            setSelectedCodexModelId(modelId);
+            onEmbeddedCodexModelChange?.(modelId);
+          } else if (provider === "") setSelectedModelId(modelId);
+        }}
+        onClose={() => setModelPickerAnchor(null)}
+      />}
     </main>
   );
 }
@@ -2990,7 +2944,25 @@ function copyPlainText(value: string) {
   return navigator.clipboard?.writeText(plainText);
 }
 
-const MessageBubble = memo(function MessageBubble({ message, onRetry, onDismissFailure, onOpenCodeFile, onOpenCodeFileReference, onOpenProjectMarkdownDocument, onOpenKnowledgeChapter, scopedKnowledgeChapters, onPreviewImage, projectId, showDebugTrace, onOpenDiagnostics, onOpenPrototype }: { onOpenPrototype: (output: ChatPrototypeOutput) => void; message: ChatMessage; onRetry?: () => void; onDismissFailure?: () => void; onOpenCodeFile: (reference: ChatCodeFileReference) => void; onOpenCodeFileReference: (reference: string) => Promise<void>; onOpenProjectMarkdownDocument: (fileName: string) => void; onOpenKnowledgeChapter: (chapter: KnowledgeChapterReference) => void; scopedKnowledgeChapters?: ReadonlyMap<string, KnowledgeChapterReference | null>; onPreviewImage: (attachment: ChatImagePreview) => void; projectId: number | null; showDebugTrace: boolean; onOpenDiagnostics: () => void }) {
+export const MessageBubble = memo(function MessageBubble({ message, team, incoming, replyHeader, emptyReply, onRetry, onDismissFailure, onOpenCodeFile, onOpenCodeFileReference, onOpenProjectMarkdownDocument, onOpenKnowledgeChapter, scopedKnowledgeChapters, onPreviewImage, projectId, showDebugTrace, onOpenDiagnostics, onOpenPrototype }: {
+  team?: boolean;
+  incoming?: boolean;
+  replyHeader?: React.ReactNode;
+  emptyReply?: string;
+  onOpenPrototype?: (output: ChatPrototypeOutput) => void;
+  message: ChatMessage;
+  onRetry?: () => void;
+  onDismissFailure?: () => void;
+  onOpenCodeFile?: (reference: ChatCodeFileReference) => void;
+  onOpenCodeFileReference?: (reference: string) => Promise<void>;
+  onOpenProjectMarkdownDocument?: (fileName: string) => void;
+  onOpenKnowledgeChapter?: (chapter: KnowledgeChapterReference) => void;
+  scopedKnowledgeChapters?: ReadonlyMap<string, KnowledgeChapterReference | null>;
+  onPreviewImage?: (attachment: ChatImagePreview) => void;
+  projectId: number | null;
+  showDebugTrace?: boolean;
+  onOpenDiagnostics?: () => void;
+}) {
   const { t } = useI18n();
   const isUser = message.role === "user";
   const prototypeOutputs = useMemo(() => !isUser && (!message.status || message.status === "done") ? chatPrototypeOutputs([message]) : [], [isUser, message.content, message.status, message.id]);
@@ -3001,7 +2973,7 @@ const MessageBubble = memo(function MessageBubble({ message, onRetry, onDismissF
   const [selectionMenu, setSelectionMenu] = useState<{ text: string; top: number; left: number } | null>(null);
   const [copied, setCopied] = useState(false);
   const timestamp = message.status !== "streaming" && message.timestamp !== undefined && Number.isFinite(message.timestamp) ? new Date(message.timestamp) : null;
-  const runState = !isUser ? chatRunState(message) : null;
+  const runState = !isUser && !replyHeader ? chatRunState(message) : null;
   const quietSeconds = message.streamHealth === "quiet" && message.lastEventAt && message.observedAt
     ? Math.max(1, Math.round((message.observedAt - message.lastEventAt) / 1000))
     : 0;
@@ -3051,10 +3023,12 @@ const MessageBubble = memo(function MessageBubble({ message, onRetry, onDismissF
   }
 
   return (
-    <article className={`group/message flex ${isUser ? "justify-end" : "justify-start"}`}>
-      <div className={`${isUser ? "max-w-[82%] rounded-2xl bg-blue-600 px-4 py-3 text-[13px] leading-6 text-white" : "w-full max-w-[860px] text-zinc-900"}`}>
+    <article className={`group/message flex ${isUser && !incoming ? "justify-end" : "justify-start"}`}>
+      <div className={team && isUser ? "min-w-0 max-w-[88%] rounded-xl px-3.5 py-2.5 text-sm text-slate-800 [&_p]:my-0 " + (incoming ? "rounded-tl-sm bg-slate-100" : "rounded-tr-sm bg-blue-100") :
+        incoming ? "max-w-[88%] rounded-2xl border bg-white px-4 py-3 text-sm text-slate-800" : isUser ? "max-w-[82%] rounded-2xl bg-blue-600 px-4 py-3 text-[13px] leading-6 text-white" : "w-full max-w-[860px] text-zinc-900"}>
         {!isUser && (
           <div className="mb-3 flex flex-wrap items-center gap-2 text-[12px] text-zinc-500">
+            {replyHeader}
             {runState && <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 font-semibold ${runState.tone}`}><span className={`h-1.5 w-1.5 rounded-full ${runState.dot}`} />{runState.label}{onDismissFailure && <button type="button" onClick={onDismissFailure} className="inline-flex h-5 w-5 items-center justify-center rounded-full hover:bg-rose-100 focus-visible:outline focus-visible:outline-2" aria-label="移除失败回复" title="移除失败回复并取消自动查询"><X size={12} aria-hidden="true" /></button>}</span>}
             {message.elapsedSeconds ? <span>- {message.elapsedSeconds}s</span> : null}
             {message.iteration ? <span>- round {message.iteration}</span> : null}
@@ -3078,12 +3052,12 @@ const MessageBubble = memo(function MessageBubble({ message, onRetry, onDismissF
           <>
             <div className="whitespace-pre-wrap break-words">
               {message.skillInvocations && message.skillInvocations.length > 0 && <span className="mb-1 block text-[11px] opacity-75">技能：{message.skillInvocations.map(skill => `/${skill.id}`).join(" · ")}</span>}
-              <InlineReferenceText value={message.content} />
+              {incoming || team ? <MarkdownMessage content={message.content}/> : <InlineReferenceText value={message.content} />}
             </div>
             {message.attachments && message.attachments.length > 0 && (
               <div className="mt-2 flex flex-wrap gap-2">
                 {message.attachments.map((attachment) => (
-                  <button key={attachment.id} type="button" onClick={() => onPreviewImage(attachment)} className="cursor-zoom-in rounded-lg focus:outline-none focus:ring-2 focus:ring-white/80" aria-label={`放大 ${attachment.file_name}`}>
+                  <button key={attachment.id} type="button" onClick={() => onPreviewImage?.(attachment)} className="cursor-zoom-in rounded-lg focus:outline-none focus:ring-2 focus:ring-white/80" aria-label={`放大 ${attachment.file_name}`}>
                     <img src={attachment.previewUrl} alt={attachment.file_name} loading="lazy" decoding="async" className="h-24 max-w-48 rounded-lg border border-white/30 object-cover" />
                   </button>
                 ))}
@@ -3092,7 +3066,7 @@ const MessageBubble = memo(function MessageBubble({ message, onRetry, onDismissF
             {message.documentAttachments && message.documentAttachments.length > 0 && (
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {message.documentAttachments.map((attachment) => (
-                  <span key={attachment.id} className="inline-flex max-w-full items-center gap-1 rounded-md bg-white/15 px-2 py-1 text-[11px] text-white">
+                  <span key={attachment.id} className={"inline-flex max-w-full items-center gap-1 rounded-md px-2 py-1 text-[11px] " + (incoming || team ? "bg-white/80 text-slate-700" : "bg-white/15 text-white")}>
                     <FileText size={12} className="shrink-0" />
                     <span className="max-w-44 truncate">{attachment.file_name}</span>
                     <span className="opacity-75">{attachment.extraction_status === "ready" ? "文本提取" : "需转换"}</span>
@@ -3103,13 +3077,13 @@ const MessageBubble = memo(function MessageBubble({ message, onRetry, onDismissF
           </>
         ) : (
           <>
-          {prototypeOutputs.map(output => <button key={output.id} type="button" onClick={() => onOpenPrototype(output)} className="mb-2 rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs text-violet-700">{output.name} · 预览与调整原型 / PSD</button>)}
-          <div ref={contentRef} onContextMenu={showSelectionCopyMenu} className="min-w-0 select-text rounded-2xl border border-[var(--border)] bg-white px-5 py-4 text-[14px] shadow-sm">{message.content ? <MarkdownMessage content={humanizeInlineReferenceTokens(message.content)} projectId={projectId} onOpenCodeFile={onOpenCodeFileReference} onOpenProjectMarkdownDocument={onOpenProjectMarkdownDocument} onOpenKnowledgeChapter={onOpenKnowledgeChapter} scopedKnowledgeChapters={scopedKnowledgeChapters} /> : <div className="text-zinc-400">{message.status === "stopped" ? "本次执行已由你停止。" : message.status === "error" ? "本次执行未完成，请查看运行日志后重试。" : t("chat.thinking")}</div>}</div>
+          {onOpenPrototype && prototypeOutputs.map(output => <button key={output.id} type="button" onClick={() => onOpenPrototype(output)} className="mb-2 rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs text-violet-700">{output.name} · 预览与调整原型 / PSD</button>)}
+          <div ref={contentRef} onContextMenu={showSelectionCopyMenu} className="min-w-0 select-text rounded-2xl border border-[var(--border)] bg-white px-5 py-4 text-[14px] shadow-sm">{message.content ? <MarkdownMessage content={humanizeInlineReferenceTokens(message.content)} projectId={projectId} onOpenCodeFile={onOpenCodeFileReference} onOpenProjectMarkdownDocument={onOpenProjectMarkdownDocument} onOpenKnowledgeChapter={onOpenKnowledgeChapter} scopedKnowledgeChapters={scopedKnowledgeChapters} /> : <div className="text-zinc-400">{emptyReply ?? (message.status === "stopped" ? "本次执行已由你停止。" : message.status === "error" ? "本次执行未完成，请查看运行日志后重试。" : t("chat.thinking"))}</div>}</div>
           </>
         )}
         {!isUser && (showDebugTrace || message.status === "error") && message.debugTrace && message.debugTrace.length > 0 && <DebugTraceTimeline events={message.debugTrace} />}
         {!isUser && ((message.trace && message.trace.length > 0) || message.thinking) && (
-          <details className="mt-3 rounded-lg border border-zinc-200 bg-white p-2 text-[11px] text-zinc-500" open={!message.content || message.streamHealth === "quiet"}>
+          <details className="mt-3 rounded-lg border border-zinc-200 bg-white p-2 text-[11px] text-zinc-500" open={!message.content || message.streamHealth === "quiet" || (!!replyHeader && message.status === "streaming")}>
             <summary className="cursor-pointer select-none font-medium">{message.status === "streaming" ? t("chat.traceLive") : t("chat.traceHistory")}</summary>
             {message.trace && message.trace.length > 0 && (
               <div className="mt-2 space-y-1 border-l border-zinc-200 pl-3">
@@ -3138,7 +3112,7 @@ const MessageBubble = memo(function MessageBubble({ message, onRetry, onDismissF
             )}
           </div>
         )}
-        {!isUser && message.citations && message.citations.length > 0 && (
+        {!isUser && onOpenCodeFile && message.citations && message.citations.length > 0 && (
           <div className="mt-3 space-y-2 border-t border-zinc-200 pt-3">
             <div className="flex items-center gap-2 text-[11px] font-semibold text-zinc-600">
               <BookOpen size={13} />
@@ -3151,9 +3125,9 @@ const MessageBubble = memo(function MessageBubble({ message, onRetry, onDismissF
         )}
         {!isUser && (
           <div className="mt-3 flex items-center gap-1 text-zinc-500">
-            <button type="button" onClick={onOpenDiagnostics} className="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-amber-50 hover:text-amber-700" aria-label="查看诊断日志" title="查看诊断日志">
+            {onOpenDiagnostics && <button type="button" onClick={onOpenDiagnostics} className="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-amber-50 hover:text-amber-700" aria-label="查看诊断日志" title="查看诊断日志">
               <Activity size={14} />
-            </button>
+            </button>}
             {canCopy && (
               <button type="button" onClick={() => void copyPlainText(message.content)} className="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-zinc-100" aria-label="复制纯文本" title="复制纯文本">
                 <Copy size={14} />
@@ -3171,6 +3145,8 @@ const MessageBubble = memo(function MessageBubble({ message, onRetry, onDismissF
     </article>
   );
 }, (previous, next) => previous.message === next.message && previous.projectId === next.projectId &&
+  previous.team === next.team && previous.incoming === next.incoming && previous.replyHeader === next.replyHeader && previous.emptyReply === next.emptyReply &&
+  Boolean(previous.onRetry) === Boolean(next.onRetry) &&
   previous.showDebugTrace === next.showDebugTrace && previous.scopedKnowledgeChapters === next.scopedKnowledgeChapters);
 
 function chatRunState(message: ChatMessage): { label: string; tone: string; dot: string } {
@@ -3393,7 +3369,7 @@ function RunStatusBadge({ status }: { status: string }) {
   return <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${terminal}`}>{status}</span>;
 }
 
-function ImageLightbox({ attachment, onClose }: { attachment: ChatImagePreview; onClose: () => void }) {
+export function ImageLightbox({ attachment, onClose }: { attachment: ChatImagePreview; onClose: () => void }) {
   const [zoom, setZoom] = useState(1);
 
   useEffect(() => {

@@ -14,7 +14,8 @@ namespace AiAgent.Backend.Services.Chat;
 
 public sealed class ChatDeliveryException(string message) : InvalidOperationException(message);
 
-public sealed class ChatDeliveryService(ISqlSugarClient database, IChatSessionService sessions, ICodexModelPolicyService? codexPolicy = null)
+public sealed class ChatDeliveryService(ISqlSugarClient database, IChatSessionService sessions, ICodexModelPolicyService? codexPolicy = null,
+    Bots.TeamEvents? teamEvents = null)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly string _instance = Guid.NewGuid().ToString("N");
@@ -28,6 +29,7 @@ public sealed class ChatDeliveryService(ISqlSugarClient database, IChatSessionSe
     internal sealed class Waiting(AiChatDelivery row, ChatCompleteRequest request)
     {
         public bool Claimable;
+        public long? ProjectId;
         public bool WasFirstInQueue { get; init; }
         public AiChatDelivery Row = row;
         public ChatCompleteRequest Request = request;
@@ -102,7 +104,7 @@ public sealed class ChatDeliveryService(ISqlSugarClient database, IChatSessionSe
         if (request.Goal is not null) throw new ChatDeliveryException("目标模式继续使用暂停／恢复协议，请先暂停目标。");
         if (string.IsNullOrWhiteSpace(request.CommandId) || request.CommandId.Length > 128 || string.IsNullOrWhiteSpace(request.SessionId)) throw new ChatDeliveryException("投递需要会话及命令编号。");
         if (request.DeliveryIntent is not null and not "auto" and not "queue" and not "steer") throw new ChatDeliveryException("未知消息投递方式。");
-        Authorize(user, request);
+        AuthorizeSession(user, request, false, out var project);
         var needsPreparation = request.HasBookSelection || request.AttachmentIds.Count > 0 || request.DocumentAttachmentIds.Count > 0;
         var state = State(user.Id, request.SessionId); Waiting? waiting = null; var owner = false; var steer = false;
         await state.Gate.WaitAsync(ct);
@@ -163,6 +165,7 @@ public sealed class ChatDeliveryService(ISqlSugarClient database, IChatSessionSe
                 if (owner) { state.Attached.Remove(waiting.Row.Id); waiting.Cancel.Dispose(); }
                 return new(waiting.Row, Owner: owner, Outcome: new("held", true));
             }
+            if (owner) waiting!.ProjectId = project;
             return new(waiting!.Row, waiting, owner, steer);
         }
         finally { state.Gate.Release(); }
@@ -311,6 +314,7 @@ public sealed class ChatDeliveryService(ISqlSugarClient database, IChatSessionSe
             if (active)
             {
                 state.Active = null;
+                teamEvents?.Delivery(waiting.Row.SessionId, waiting.ProjectId, false);
                 if (!success)
                 {
                     db.Updateable<AiChatDelivery>().SetColumns(d => new AiChatDelivery { Held = true, UpdatedAt = DateTime.UtcNow })
@@ -342,6 +346,7 @@ public sealed class ChatDeliveryService(ISqlSugarClient database, IChatSessionSe
         if (claimed != 1) { next.Ready.TrySetResult("uncertain"); return; }
         next.Row.Status = "running";
         state.Active = next;
+        teamEvents?.Delivery(next.Row.SessionId, next.ProjectId, true);
         next.Ready.TrySetResult("execute");
     }
 
@@ -413,12 +418,16 @@ public sealed class ChatDeliveryService(ISqlSugarClient database, IChatSessionSe
     }
 
     internal AuthenticatedUser Authorize(AuthenticatedUser user, ChatCompleteRequest request, bool allowActiveGoal = false)
+        => AuthorizeSession(user, request, allowActiveGoal, out _);
+
+    private AuthenticatedUser AuthorizeSession(AuthenticatedUser user, ChatCompleteRequest request, bool allowActiveGoal, out long? project)
     {
         using var db = database.CopyNew();
         var current = db.Queryable<AiUser, AiChatSession>((u, session) => u.Id == session.UserId)
             .Where((u, session) => u.Id == user.Id && !u.IsDisabled && session.Id == request.SessionId && !session.IsDeleted && !session.IsArchived)
             .Select((u, session) => new { u.Id, u.Username, u.Role, u.CanCommitCode, u.Alias, session.CodeProjectId, session.GoalJson }).First();
         if (current is null) throw new UnauthorizedAccessException("会话已不可访问。");
+        project = current.CodeProjectId;
         var actor = new AuthenticatedUser(current.Id, current.Username, current.Role, current.CanCommitCode, current.Alias);
         var access = new ProjectAccessService(db);
         var ids = request.ProjectReferences.Select(p => p.ProjectId).Concat(new[] { request.CodeProjectId, current.CodeProjectId }.OfType<long>()).Distinct();
@@ -459,6 +468,7 @@ public sealed class ChatDeliveryService(ISqlSugarClient database, IChatSessionSe
         return active.Agent == "codex" && next.Agent == "codex" && active.Goal is null && next.Goal is null
             && active.CommandId?.StartsWith(ChatCommandStore.CanvasCollaborationCommandPrefix, StringComparison.Ordinal) != true
             && active.CodeProjectId == next.CodeProjectId && active.CodexModelId == next.CodexModelId && active.CodexReasoningEffort == next.CodexReasoningEffort && active.CodexSandboxMode == next.CodexSandboxMode
+            && active.CodexFastMode == next.CodexFastMode
             && next.SkillInvocation is null && next.SkillInvocations.Count == 0
             && ContextKey(active) == ContextKey(next);
     }
