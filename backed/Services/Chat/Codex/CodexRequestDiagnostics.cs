@@ -194,6 +194,7 @@ public sealed class CodexDiagnosticException : InvalidOperationException
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
         var text = raw.ToLowerInvariant();
+        if (text.Contains("already has an active writer") || text.Contains("already has a live local writer")) return "codex_thread_busy";
         if (text.Contains("unexpected argument") || text.Contains("unrecognized option") || text.Contains("unknown option")) return "codex_cli_arguments";
         if (text.Contains("no stored rollout") || text.Contains("session") && (text.Contains("not found") || text.Contains("does not exist"))) return "codex_resume_missing";
         if (text.Contains("profile") && (text.Contains("not found") || text.Contains("does not exist") || text.Contains("could not find"))) return "codex_profile_missing";
@@ -226,6 +227,7 @@ public sealed class CodexDiagnosticException : InvalidOperationException
         "codex_timeout" => "CLI 执行或等待输出超时。",
         "codex_session_metadata" => "会话配置无法解析，失败发生在 CLI 会话续接之前。",
         "codex_session_busy" => "会话正在执行，或已达到当前账号的并发会话上限。",
+        "codex_thread_busy" => "此会话仍由另一个 Codex 进程占用，请等原进程释放后在当前会话重试。",
         "codex_model_policy" => "模型或推理等级未被当前策略允许，请核对模型配置。",
         "codex_model_metadata" => "CLI 未找到模型元数据，使用默认能力；此警告本身不代表请求失败。",
         "codex_cli_notice" => "CLI 返回提示信息，内容已省略；是否成功以本轮完成事件和退出码为准。",

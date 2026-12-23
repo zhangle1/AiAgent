@@ -1,11 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { Activity, ArrowUpRight, BarChart3, RefreshCw, Server, ShieldCheck } from "lucide-react";
+import { Activity, ArrowUpRight, BarChart3, CalendarDays, RefreshCw, Server, ShieldCheck } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { SettingsPageHeader } from "@/components/settings/layout/SettingsShell";
-import { AdminApiError, getAdminHealth } from "@/lib/admin-api";
-import type { AdminHealthSnapshot, DeliveryLatency } from "@/lib/admin-health-types";
+import { AdminApiError, getAdminHealth, getAdminHealthHistory } from "@/lib/admin-api";
+import type { AdminHealthHistory, AdminHealthPeriod, AdminHealthSnapshot, DeliveryLatency, HealthHistoryPeriod } from "@/lib/admin-health-types";
 
 const refreshMs = 30_000;
 const timestamp = new Intl.DateTimeFormat("zh-CN", {
@@ -86,11 +86,16 @@ export function AdminHealthPage() {
         title="系统健康度"
         description="观察当前后端实例的普通 Web 聊天投递、数据库连接和进程负载。"
         action={
-          <button type="button" disabled={refreshing} onClick={() => setRefreshKey((value) => value + 1)}
-            className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 disabled:opacity-60">
-            <RefreshCw size={14} aria-hidden className={refreshing ? "motion-safe:animate-spin" : undefined} />
-            刷新
-          </button>
+          <div className="flex flex-wrap gap-2">
+            {snapshot && <a href="#health-history" className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-blue-700 hover:bg-blue-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500">
+              <CalendarDays size={14} aria-hidden />历史汇总
+            </a>}
+            <button type="button" disabled={refreshing} onClick={() => setRefreshKey((value) => value + 1)}
+              className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 disabled:opacity-60">
+              <RefreshCw size={14} aria-hidden className={refreshing ? "motion-safe:animate-spin" : undefined} />
+              刷新
+            </button>
+          </div>
         }
       />
       {error && (
@@ -102,8 +107,113 @@ export function AdminHealthPage() {
         <p role="status" className="rounded-xl border border-slate-200 bg-white px-4 py-8 text-center text-sm text-slate-500">正在采集健康数据…</p>
       )}
       {snapshot && <HealthSnapshot snapshot={snapshot} stale={Boolean(error)} />}
+      {snapshot && <HealthHistory refreshKey={refreshKey} />}
     </section>
   );
+}
+
+const historyPeriods = [["day", "按天"], ["month", "按月"], ["year", "按年"]] as const;
+const historyColumns = ["周期", "完成", "失败", "失败率", "首段 P95", "完成 P95", "SQL 可连接率", "工作集峰值", ""];
+
+function HealthHistory({ refreshKey }: { refreshKey: number }) {
+  const [period, setPeriod] = useState<HealthHistoryPeriod>("day");
+  const [through, setThrough] = useState("");
+  const [revision, setRevision] = useState(0);
+  const [selection, setSelection] = useState("");
+  const [result, setResult] = useState<{ key: string; data?: AdminHealthHistory; error?: string } | null>(null);
+  const key = `${period}:${through}:${refreshKey}:${revision}`;
+  const current = result?.key === key ? result : null;
+  const history = current?.data;
+  const selected = history?.periods.find(item => item.period_start === selection);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    const timer = window.setTimeout(() => controller.abort(), 10_000);
+    void getAdminHealthHistory(period, through, controller.signal)
+      .then(data => { if (active) setResult({ key, data }); })
+      .catch(error => {
+        if (!active) return;
+        const message = controller.signal.aborted ? "读取历史记录超时。" :
+          error instanceof AdminApiError && error.status === 401 ? "登录已失效，请重新登录。" :
+          error instanceof AdminApiError && error.status === 403 ? "仅管理员可查看历史汇总。" : "暂时无法读取历史记录。";
+        setResult({ key, error: message });
+      }).finally(() => window.clearTimeout(timer));
+    return () => { active = false; window.clearTimeout(timer); controller.abort(); };
+  }, [key, period, through]);
+
+  return <div id="health-history" className="mt-5 scroll-mt-4">
+    <Section title="历史汇总" icon={<CalendarDays size={17} aria-hidden />}>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+        <div role="group" aria-label="汇总周期" className="inline-flex rounded-lg bg-slate-100 p-1 text-sm font-medium">
+          {historyPeriods.map(([value, label]) => <button key={value} type="button" aria-pressed={period === value}
+            onClick={() => { setPeriod(value); setSelection(""); }}
+            className={`rounded-md px-3 py-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 ${period === value ? "bg-white text-blue-700 shadow-sm" : "text-slate-600 hover:text-slate-900"}`}>{label}</button>)}
+        </div>
+        <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600">截至日期
+          <input type="date" min="2000-01-01" max={result?.data?.today} value={through || result?.data?.today || ""}
+            onChange={event => { if (!event.target.value || event.target.validity.valid) { setThrough(event.target.value); setSelection(""); } }}
+            className="min-h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500" />
+        </label>
+      </div>
+      {history && <p className="mt-3 text-xs leading-5 text-slate-600">北京时间 {history.from_date} 至 {history.through_date}
+        {history.latest_observation_utc && <> · 最后记录 <time dateTime={history.latest_observation_utc}>{timestamp.format(new Date(history.latest_observation_utc))}</time></>}
+      </p>}
+      {!current && <p role="status" className="mt-3 rounded-lg bg-slate-50 p-4 text-sm text-slate-600">正在读取历史记录…</p>}
+      {current?.error && <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+        <p role="alert">{current.error}</p>
+        <button type="button" onClick={() => setRevision(value => value + 1)} className="rounded-md px-2 py-1 font-medium hover:bg-amber-100">重试</button>
+      </div>}
+      {history?.periods.length === 0 && <p className="mt-3 rounded-lg bg-slate-50 p-4 text-sm text-slate-600">这个时间范围内暂无已保存的记录。</p>}
+      {history && history.periods.length > 0 && <div className="mt-3 overflow-x-auto">
+        <table aria-label="系统健康度历史汇总" className="w-full min-w-[44rem] border-collapse text-right text-xs tabular-nums">
+          <thead className="border-b border-slate-200 bg-slate-50 text-slate-600"><tr>
+            {historyColumns.map((title, index) => <th key={title} scope="col" className={`whitespace-nowrap px-2 py-2.5 font-medium ${index === 0 ? "text-left" : ""}`}>
+              {title || <span className="sr-only">操作</span>}
+            </th>)}
+          </tr></thead>
+          <tbody className="divide-y divide-slate-100 text-slate-800">{history.periods.map(item => {
+            const label = period === "day" ? item.period_start : item.period_start.slice(0, period === "month" ? 7 : 4);
+            const judged = item.outcomes.completed + item.outcomes.failed + item.outcomes.steered;
+            const probed = item.database_reachable + item.database_unavailable;
+            return <tr key={item.period_start} className={selected === item ? "bg-blue-50/60" : undefined}>
+              <th scope="row" className="whitespace-nowrap px-2 py-2.5 text-left font-medium">{label}</th>
+              <td className="px-2">{integer.format(item.outcomes.completed)}</td>
+              <td className={item.outcomes.failed ? "px-2 text-rose-700" : "px-2"}>{integer.format(item.outcomes.failed)}</td>
+              <td className="px-2">{judged ? percent.format(item.outcomes.failed / judged) : "—"}</td>
+              <td className="px-2">{formatLatency(item.first_content.p95_ms)}</td>
+              <td className="px-2">{formatLatency(item.completion.p95_ms)}</td>
+              <td className="px-2">{probed ? percent.format(item.database_reachable / probed) : "—"}</td>
+              <td className="whitespace-nowrap px-2">{item.runtime_samples ? formatMemory(item.working_set_peak_bytes) : "—"}</td>
+              <td className="whitespace-nowrap px-2"><button type="button" aria-expanded={selected === item}
+                onClick={() => setSelection(selected === item ? "" : item.period_start)} className="rounded-md px-1.5 py-1 font-medium text-blue-700 hover:bg-blue-100">
+                {selected === item ? "收起" : "明细"}
+              </button></td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </div>}
+      {selected && <HealthHistoryDetails period={selected} />}
+    </Section>
+  </div>;
+}
+
+function HealthHistoryDetails({ period }: { period: AdminHealthPeriod }) {
+  const { outcomes } = period;
+  return <div className="mt-4 grid gap-4 rounded-xl border border-slate-200 p-3 lg:grid-cols-2">
+    <div>
+      <h3 className="mb-1 text-sm font-semibold text-slate-900">投递延迟</h3>
+      <LatencyTable rows={[["开始执行", period.start], ["首段正文", period.first_content], ["确认完成", period.completion]]} />
+    </div>
+    <dl className="divide-y divide-slate-100 text-xs">
+      <DataRow label="记录覆盖">{period.recorded_days} 天 · {period.runtime_samples} 次进程采样</DataRow>
+      <DataRow label="等待峰值 / 执行峰值">{period.waiting_peak} / {period.running_peak}</DataRow>
+      <DataRow label="取消 / 挂起 / 追加 / 未确认">{outcomes.cancelled} / {outcomes.held} / {outcomes.steered} / {outcomes.interrupted}</DataRow>
+      <DataRow label="SQL 可连接 / 失败 / 未配置">{period.database_reachable} / {period.database_unavailable} / {period.database_unconfigured}</DataRow>
+      <DataRow label="成功探测平均耗时">{period.database_mean_ms === null ? "—" : `${number.format(period.database_mean_ms)} ms`}</DataRow>
+      <DataRow label="托管内存 / 线程池待处理峰值">{period.runtime_samples ? `${formatMemory(period.managed_memory_peak_bytes)} / ${period.thread_pool_pending_peak}` : "—"}</DataRow>
+    </dl>
+  </div>;
 }
 
 function HealthSnapshot({ snapshot, stale }: { snapshot: AdminHealthSnapshot; stale: boolean }) {

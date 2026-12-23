@@ -171,6 +171,29 @@ public sealed class ChatAppService : IDynamicApiController
         return new { ok = await _fileAttachments.DeleteAsync(user, attachmentId, cancellationToken) };
     }
 
+    [HttpGet("attachments/files/{attachmentId}/workbook")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetWorkbook([FromRoute] string attachmentId, [FromQuery(Name = "session_id")] string? sessionId,
+        [FromQuery] int sheet = 0, [FromQuery] int row = 0, [FromQuery] int column = 0, CancellationToken cancellationToken = default)
+    {
+        if (sheet is < 0 or >= 2000 || row is < 0 or >= 1048576 || column is < 0 or >= 16384)
+            return new BadRequestObjectResult(new { message = "工作表或单元格范围无效。" });
+        var user = await RequireUser(cancellationToken);
+        ResolvedChatFileAttachment item;
+        try { item = (await _fileAttachments.ResolveLocalAttachmentsAsync(user, sessionId, [attachmentId], cancellationToken)).Single(); }
+        catch (InvalidOperationException) { return new NotFoundObjectResult(new { message = "附件不可用或已过期。" }); }
+        if (!ChatOriginalFiles.Excel(Path.GetExtension(item.LocalPath)))
+            return new BadRequestObjectResult(new { message = "请选择 Excel 附件。" });
+        try
+        {
+            return new OkObjectResult(await ChatWorkbookPreview.ReadAsync(item.LocalPath, sheet, row, column, cancellationToken));
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
+        {
+            return new UnprocessableEntityObjectResult(new { message = "无法预览此工作簿，仍可将原文件交给 Codex 分析。" });
+        }
+    }
+
     [HttpGet("attachments/files/{attachmentId}/extraction")]
     public async Task<ChatFileExtractionPreviewDto> GetFileExtraction([FromRoute] string attachmentId, [FromQuery(Name = "session_id")] string? sessionId, CancellationToken cancellationToken)
     {

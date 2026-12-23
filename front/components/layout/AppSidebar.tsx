@@ -1,10 +1,14 @@
 "use client";
 
 import Link from "next/link";
+import { Activity } from "lucide-react";
+import { PerformanceMonitorMenu } from "@/components/performance-monitor/PerformanceMonitorMenu";
+import { performanceMonitorPath } from "@/lib/performance-monitor-navigation";
+import { PenTool } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Archive, Check, CheckSquare, ChevronDown, Code2, Edit3, Ellipsis, FolderGit2, GitBranch, LayoutDashboard, Library, ListTodo, LogOut, MessageSquare, MessageSquarePlus, Palette, PanelLeftClose, Pin, PinOff, Plus, Search, Settings, Wrench, X, type LucideIcon } from "lucide-react";
+import { Archive, Check, CheckSquare, ChevronDown, Code2, Edit3, Ellipsis, FolderGit2, GitBranch, LayoutDashboard, Library, ListTodo, LogOut, MessageSquare, MessageSquarePlus, Palette, PanelLeftClose, Pin, PinOff, Plus, Search, Settings, Share2, Wrench, X, type LucideIcon } from "lucide-react";
 import { useI18n } from "@/i18n/I18nProvider";
 import { getActiveChatSessions } from "@/lib/chat-api";
 import { logout } from "@/lib/auth-api";
@@ -14,6 +18,7 @@ import type { CodeProject } from "@/lib/code-repository-types";
 import { archiveSession, getChatSidebarPreference, listProjectSessionPreferences, listSessions, renameSession, updateChatSidebarPreference, updateProjectSessionPreference, updateSessionMetadata, type ChatSidebarPreference, type ProjectListSortMode, type ProjectSessionPreference, type ProjectSessionSortMode, type SessionSummary } from "@/lib/session-api";
 import { SidebarSessionLink } from "./SidebarSessionLink";
 import { BotSidebar } from "@/components/bots/BotSidebar";
+import { SessionShareDialog } from "@/components/chat/SessionShareDialog";
 import { CodexQuotaButton } from "@/components/layout/CodexQuotaButton";
 import { EnterpriseIssuePicker } from "@/components/tasks/EnterpriseIssuePicker";
 import { createProjectTaskChatHandoff } from "@/lib/project-task-api";
@@ -27,11 +32,12 @@ type SessionMenuState = { session: SessionSummary; top: number; left: number };
 
 const mainItems: NavItem[] = [
   { href: "/chat", label: "聊天", icon: MessageSquare },
-  { href: "/knowledge", label: "知识中心", icon: Library },
-  { href: "/task-center", label: "任务中心", icon: ListTodo },
+  { href: "/image-studio", label: "图像设计", icon: PenTool },
 ];
 
 const workbenchItems: NavItem[] = [
+  { href: "/knowledge", label: "知识中心", icon: Library },
+  { href: "/task-center", label: "任务中心", icon: ListTodo },
   { href: "/change-atlas", label: "变化地图", icon: FolderGit2 },
   { href: "/prototype-studio", label: "原型设计", icon: Palette },
   { href: "/work-canvas", label: "工作画布", icon: LayoutDashboard },
@@ -83,6 +89,7 @@ export function AppSidebar({ compact = false, authStatus, resizeHandle }: { comp
   const [projectListMenu, setProjectListMenu] = useState<ProjectListMenuState | null>(null);
   const [sessionMenu, setSessionMenu] = useState<SessionMenuState | null>(null);
   const [renameTarget, setRenameTarget] = useState<SessionSummary | null>(null);
+  const [shareTarget, setShareTarget] = useState<{ session: SessionSummary; anchor: HTMLElement | null } | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [issuePickerOpen, setIssuePickerOpen] = useState(false);
@@ -213,9 +220,10 @@ export function AppSidebar({ compact = false, authStatus, resizeHandle }: { comp
   const userInitial = userDisplayName.slice(0, 1).toLocaleUpperCase();
 
   const chatActive = isActive(pathname, "/chat");
-  const knowledgeActive = isActive(pathname, "/knowledge");
-  const panelTitle = chatActive ? t("app.name") : knowledgeActive ? "知识中心" : workbenchActive ? "研发工作台" : "工具与设置";
-  const panelItems = knowledgeActive ? [mainItems[1]] : workbenchActive ? workbenchItems : toolItems;
+  const performanceMonitorActive = isActive(pathname, performanceMonitorPath);
+  const monitorAdmin = authStatus?.role === "admin" || Boolean(authStatus?.is_admin);
+  const panelTitle = performanceMonitorActive ? "性能监测" : chatActive ? t("app.name") : workbenchActive ? "研发工作台" : "工具与设置";
+  const panelItems = workbenchActive ? workbenchItems : toolItems;
 
   function revealPanel() {
     if (compact) window.dispatchEvent(new Event("aiagent:sidebar-toggle"));
@@ -301,7 +309,7 @@ export function AppSidebar({ compact = false, authStatus, resizeHandle }: { comp
     sessionMenuAnchorRef.current = anchor;
     setProjectMenu(null);
     setProjectListMenu(null);
-    setSessionMenu({ session, top: rect.bottom + 4, left: Math.max(8, rect.right - 176) });
+    setSessionMenu({ session, top: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 180)), left: Math.max(8, rect.right - 176) });
   }
 
   return <>
@@ -312,6 +320,7 @@ export function AppSidebar({ compact = false, authStatus, resizeHandle }: { comp
         <button type="button" onClick={() => setMobileOpen(false)} className="mb-3 grid h-10 w-10 place-items-center rounded-xl text-slate-500 hover:bg-white lg:hidden" aria-label="关闭工作台抽屉"><X size={18}/></button>
         <nav aria-label="工作台导航" className="workspace-scroll min-h-0 w-full flex-1 space-y-2 overflow-y-auto">
           {mainItems.map((item) => <div key={item.href} onClick={revealPanel}><SidebarLink item={item} active={isActive(pathname, item.href)} compact/></div>)}
+          <div onClick={revealPanel}><SidebarLink item={{ href: performanceMonitorPath, label: "性能监测", icon: Activity }} active={performanceMonitorActive} compact/></div>
           <div onClick={revealPanel}><SidebarLink item={{ href: workbenchActive ? pathname : "/work-canvas", label: "研发工作台", icon: LayoutDashboard }} active={workbenchActive} compact/></div>
           <button type="button" onClick={() => setSearchOpen(true)} className="grid h-10 w-full place-items-center rounded-xl text-slate-600 transition hover:bg-white hover:text-slate-950" title="搜索项目和会话（Ctrl / ⌘ + K）" aria-label="搜索项目和会话" aria-keyshortcuts="Control+k Meta+k"><Search size={17}/></button>
           <button type="button" onClick={() => { revealPanel(); router.push(newChatPath()); setMobileOpen(false); }} className="grid h-10 w-full place-items-center rounded-xl text-slate-600 transition hover:bg-white hover:text-slate-950" title="新建会话" aria-label="新建会话"><Plus size={18}/></button>
@@ -328,10 +337,10 @@ export function AppSidebar({ compact = false, authStatus, resizeHandle }: { comp
       <div id="workspace-sidebar-panel" className={`min-h-0 min-w-0 flex-1 flex-col ${compact ? "flex lg:hidden" : "flex"}`}>
         <header className="flex h-14 shrink-0 items-center gap-2 px-3">
           <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-900">{panelTitle}</h2>
-          <button type="button" onClick={() => setSearchOpen(true)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-500 hover:bg-slate-100" title="搜索项目和会话（Ctrl / ⌘ + K）" aria-label="搜索项目和会话"><Search size={16}/></button>
+          {!performanceMonitorActive && <button type="button" onClick={() => setSearchOpen(true)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-500 hover:bg-slate-100" title="搜索项目和会话（Ctrl / ⌘ + K）" aria-label="搜索项目和会话"><Search size={16}/></button>}
           <button type="button" onClick={() => window.dispatchEvent(new Event("aiagent:sidebar-toggle"))} className="hidden h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 lg:grid" title="收起侧边栏" aria-label="收起侧边栏"><PanelLeftClose size={16}/></button>
         </header>
-        {chatActive ? <section aria-label="会话记录" className="flex min-h-0 flex-1 flex-col px-2 pb-2">
+        {performanceMonitorActive ? <PerformanceMonitorMenu admin={monitorAdmin} /> : chatActive ? <section aria-label="会话记录" className="flex min-h-0 flex-1 flex-col px-2 pb-2">
           <button type="button" onClick={() => { router.push(newChatPath()); setMobileOpen(false); }} className="mx-1 flex h-9 shrink-0 items-center gap-2 rounded-lg px-2 text-sm font-medium text-slate-700 transition hover:bg-blue-50 hover:text-blue-700"><Edit3 size={15}/>新聊天</button>
           <button type="button" onClick={() => setIssuePickerOpen(true)} className="mx-1 flex h-9 shrink-0 items-center gap-2 rounded-lg px-2 text-sm font-medium text-blue-700 transition hover:bg-blue-50"><CheckSquare size={15}/>处理码云任务</button>
       <div className="workspace-scroll mt-2 min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
@@ -344,8 +353,9 @@ export function AppSidebar({ compact = false, authStatus, resizeHandle }: { comp
         <div><div className="flex items-center justify-between px-2 pb-1"><p className="text-[10px] font-semibold tracking-[.12em] text-slate-400">项目</p><button type="button" onClick={(event) => openProjectListMenu(event.currentTarget)} className={`grid h-6 w-6 place-items-center rounded-md transition ${projectListMenu ? "bg-slate-100 text-slate-700" : "text-slate-400 hover:bg-slate-100 hover:text-slate-700"}`} aria-label="项目栏菜单" aria-expanded={Boolean(projectListMenu)} title="项目排序与归档"><Ellipsis size={14}/></button></div>{groups.map((group) => <SessionGroupList key={group.key} group={group} isCollapsed={Boolean(collapsedGroups[group.key])} activeSessionId={searchParams.get("session")} sessionActivity={sessionActivity} projectMenuOpen={projectMenu?.groupKey === group.key} sessionMenuId={sessionMenu?.session.id ?? null} onToggleCollapsed={() => setCollapsedGroups((items) => ({ ...items, [group.key]: !items[group.key] }))} onNewSession={(project) => router.push(newChatPath(project.id))} onOpenProjectMenu={(anchor) => openProjectMenu(group, anchor)} onOpenSessionMenu={openSessionMenu}/>)}</div>
          {groups.length === 0 && <p className="px-2 py-4 text-xs leading-5 text-slate-400">{projectSearch.trim() ? "没有符合条件的项目" : "暂无历史会话"}</p>}
       </div>
+          <PerformanceMonitorMenu admin={monitorAdmin} />
         </section> : <nav aria-label={panelTitle} className="workspace-scroll min-h-0 flex-1 space-y-1 overflow-y-auto px-2 pb-3">
-          {panelItems.map((item) => <SidebarLink key={item.href} item={item} active={knowledgeActive || workbenchActive ? isActive(pathname, item.href) : isToolActive(pathname, item.href)} compact={false}/>)}
+          {panelItems.map((item) => <SidebarLink key={item.href} item={item} active={workbenchActive ? isActive(pathname, item.href) : isToolActive(pathname, item.href)} compact={false}/>)}
         </nav>}
       </div>
     {issuePickerOpen && createPortal(<EnterpriseIssuePicker projects={projects} initialProjectId={Number(searchParams.get("project")) || sessions.find((session) => session.id === searchParams.get("session"))?.project_id} onClose={() => setIssuePickerOpen(false)} onLinked={() => {}} onProcess={async (task) => {
@@ -363,8 +373,18 @@ export function AppSidebar({ compact = false, authStatus, resizeHandle }: { comp
       return group?.project ? <ProjectMenu position={projectMenu} menuRef={projectMenuRef} project={group.project} preference={group.preference} onClose={() => { projectMenuAnchorRef.current = null; setProjectMenu(null); }} onTogglePin={() => void toggleProjectPin(group.project!, group.preference)} onToggleArchive={() => void toggleProjectArchive(group.project!, group.preference)} onSortMode={(sortMode) => void updateProjectPreference(group.project!, { sort_mode: sortMode })}/> : null;
     })()}
     {projectListMenu && <ProjectListMenu position={projectListMenu} menuRef={projectListMenuRef} sortMode={sidebarPreference.project_sort_mode} archivedProjects={archivedProjects} onClose={() => { projectListMenuAnchorRef.current = null; setProjectListMenu(null); }} onSortMode={(sortMode) => void updateProjectListSortMode(sortMode)} onRestore={(project) => void updateProjectPreference(project, { is_archived: false })}/>}
-    {sessionMenu && <SessionMenu position={sessionMenu} menuRef={sessionMenuRef} onClose={() => { sessionMenuAnchorRef.current = null; setSessionMenu(null); }} onTogglePin={() => void toggleSessionPin(sessionMenu.session)} onRename={() => { setRenameTarget(sessionMenu.session); setSessionMenu(null); }} onArchive={() => { void archiveSessionItem(sessionMenu.session); setSessionMenu(null); }} />}
+    {sessionMenu && <SessionMenu position={sessionMenu} menuRef={sessionMenuRef} onClose={() => { sessionMenuAnchorRef.current = null; setSessionMenu(null); }} onTogglePin={() => void toggleSessionPin(sessionMenu.session)} onRename={() => { setRenameTarget(sessionMenu.session); setSessionMenu(null); }} onArchive={() => { void archiveSessionItem(sessionMenu.session); setSessionMenu(null); }}
+      onShare={() => {
+        setShareTarget({ session: sessionMenu.session, anchor: sessionMenuAnchorRef.current });
+        setSessionMenu(null);
+      }} />}
     {renameTarget && <RenameSessionDialog session={renameTarget} onClose={() => setRenameTarget(null)} onSave={async (title) => { await renameSession(renameTarget.id, title); setSessions((items) => items.map((item) => item.id === renameTarget.id ? { ...item, title } : item)); setRenameTarget(null); }} />}
+    {shareTarget && <SessionShareDialog key={shareTarget.session.id} session={shareTarget.session} onClose={() => {
+      const { anchor } = shareTarget;
+      setShareTarget(null);
+      sessionMenuAnchorRef.current = null;
+      requestAnimationFrame(() => anchor?.focus());
+    }} />}
       {resizeHandle}
     </aside>
   </>;
@@ -433,9 +453,22 @@ function SessionActivityIndicator({ status, hidden }: { status?: ChatStreamStatu
   return <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" title="本会话有新回复" aria-label="本会话有新回复"/>;
 }
 
-function SessionMenu({ position, menuRef, onClose, onTogglePin, onRename, onArchive }: { position: SessionMenuState; menuRef: { current: HTMLDivElement | null }; onClose: () => void; onTogglePin: () => void; onRename: () => void; onArchive: () => void }) {
+function SessionMenu({ position, menuRef, onClose, onTogglePin, onRename, onArchive, onShare }: {
+  position: SessionMenuState; menuRef: { current: HTMLDivElement | null };
+  onClose: () => void; onTogglePin: () => void; onRename: () => void; onArchive: () => void; onShare: () => void;
+}) {
   const pinned = position.session.is_pinned;
-  return createPortal(<div ref={menuRef} style={{ top: position.top, left: position.left }} className="fixed z-[70] w-44 rounded-xl border border-slate-200 bg-white p-1.5 text-xs text-slate-700 shadow-xl"><p className="truncate px-2.5 py-1.5 text-[10px] font-semibold tracking-[.12em] text-slate-400" title={position.session.title}>会话操作</p><button type="button" onClick={() => { onTogglePin(); onClose(); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-slate-50">{pinned ? <PinOff size={14}/> : <Pin size={14}/>} {pinned ? "取消置顶" : "置顶"}</button><button type="button" onClick={onRename} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-slate-50"><Edit3 size={14}/>重命名</button><div className="my-1 border-t border-slate-100"/><button type="button" onClick={onArchive} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-slate-600 hover:bg-amber-50 hover:text-amber-700"><Archive size={14}/>归档</button></div>, document.body);
+  const item = "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-slate-50";
+  return createPortal(
+    <div ref={menuRef} style={{ top: position.top, left: position.left }} className="fixed z-[70] w-44 rounded-xl border border-slate-200 bg-white p-1.5 text-xs text-slate-700 shadow-xl">
+      <p className="truncate px-2.5 py-1.5 text-[10px] font-semibold tracking-[.12em] text-slate-400" title={position.session.title}>会话操作</p>
+      <button type="button" onClick={() => { onTogglePin(); onClose(); }} className={item}>{pinned ? <PinOff size={14} /> : <Pin size={14} />} {pinned ? "取消置顶" : "置顶"}</button>
+      <button type="button" onClick={onRename} className={item}><Edit3 size={14} />重命名</button>
+      <button type="button" onClick={onShare} className={item}><Share2 size={14} />分享</button>
+      <div className="my-1 border-t border-slate-100" />
+      <button type="button" onClick={onArchive} className={`${item} text-slate-600 hover:bg-amber-50 hover:text-amber-700`}><Archive size={14} />归档</button>
+    </div>, document.body,
+  );
 }
 
 function RenameSessionDialog({ session, onClose, onSave }: { session: SessionSummary; onClose: () => void; onSave: (title: string) => Promise<void> }) {

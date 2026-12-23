@@ -40,6 +40,9 @@ public sealed partial class BotRoomTests
         {
             var home = root.CreateSubdirectory("home");
             var project = root.CreateSubdirectory("project");
+            var marker = "PROJECT_GUIDE_" + Key();
+            await File.WriteAllTextAsync(Path.Combine(project.FullName, "AGENTS.md"), marker);
+            var customerReadProject = false;
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = root.FullName });
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             await using var server = builder.Build();
@@ -48,6 +51,8 @@ public sealed partial class BotRoomTests
             {
                 using var input = await JsonDocument.ParseAsync(context.Request.Body);
                 var request = input.RootElement;
+                if (request.GetProperty("input").ToString().Contains("CUSTOMER_CHECK", StringComparison.Ordinal))
+                    customerReadProject = request.ToString().Contains(marker, StringComparison.Ordinal);
                 received.TrySetResult((request.GetProperty("model").GetString()!, request.GetProperty("reasoning").GetProperty("effort").GetString()!,
                     request.GetProperty("input").ToString().Contains("BOT_HELLO", StringComparison.Ordinal)));
                 context.Response.ContentType = "text/event-stream";
@@ -94,6 +99,17 @@ stream_max_retries = 0
             Assert.True(received.Task.IsCompletedSuccessfully, reply.Body);
             Assert.Equal(("gpt-6.2-sol", "medium", true), await received.Task);
             Assert.Equal("BOT_ACK", reply.Body);
+            AddCustomer();
+            var group = runtime.Create(user, new(Key(), 1, "客户群", "group", null, null, [bot.Id], People: [customer.Id]));
+            runtime.Send(customer, group.Id, new(Key(), "@调查员 CUSTOMER_CHECK", group.Revision, [bot.Id]));
+            await runtime.Execute(runtime.Claim()!, timeout.Token);
+            var answer = runtime.Detail(customer, group.Id).Messages.Last();
+            Assert.Equal("BOT_ACK", answer.Body);
+            Assert.True(customerReadProject, "The customer group turn must include the guide from the registered project directory.");
+            Assert.Contains(answer.Trace, step => step.Contains("正在生成回答"));
+            Assert.Equal("gpt-6.2-sol", answer.Run!.Model);
+            Assert.Equal("medium", answer.Run.Effort);
+            Assert.True(answer.Run.Codex && answer.Run.ElapsedMs > 0);
             Assert.Contains(reply.Trace, step => step.Contains("正在生成回答"));
             Assert.Equal("completed", reply.State);
             Assert.Empty(provider.Inputs);

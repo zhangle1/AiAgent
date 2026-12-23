@@ -5,9 +5,9 @@ export class BotRequestError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 
-async function request<T>(path: string, body?: object, method = body ? "POST" : "GET"): Promise<T> {
+async function request<T>(path: string, body?: object, method = body ? "POST" : "GET", signal?: AbortSignal): Promise<T> {
   const response = await fetch("/api/v1/bots/" + path, {
-    method, cache: "no-store", headers: { "Content-Type": "application/json" },
+    method, signal, cache: "no-store", headers: { "Content-Type": "application/json" },
     body: body && JSON.stringify(body),
   });
   if (response.status === 401) window.location.assign(buildLoginRedirect(location.pathname + location.search));
@@ -21,17 +21,17 @@ export const bots = {
   events: () => new EventSource("/api/v1/bots/events"),
   inbox: () => request<BotRoom[]>("inbox"),
   read: (id: string, version: number) => request<{ ok: boolean }>(room(id) + "/read", { version }),
-  heartbeat: () => request("heartbeat", {}),
+  heartbeat: (idleSeconds: number, signal: AbortSignal, activity?: string) => request("heartbeat", { idleSeconds, activity }, "POST", signal),
   directory: () => request<BotDirectory>("directory"),
   contacts: () => request<BotDirectory["contacts"]>("contacts"),
-  direct: (userId: string, projectId: number) => request<BotRoom>("direct", { userId, projectId }),
-  live: (id: string) => request<{ latest: number; revision: number; rows: Pick<BotMessage, "id" | "state" | "body" | "trace">[] }>(room(id) + "/live"),
+  direct: (userId: string) => request<BotRoom>("direct", { userId }),
+  live: (id: string) => request<{ latest: number; revision: number; rows: Pick<BotMessage, "id" | "state" | "body" | "trace" | "run">[] }>(room(id) + "/live"),
   image: (id: string, post: number, image: string) => "/api/v1/bots/" + room(id) + "/entries/" + post + "/images/" + encodeURIComponent(image),
   models: () => request<BotModelCatalog>("models"),
   configure: (id: string, settings: BotSettings) => request<BotRoom>(room(id) + "/settings", settings, "PUT"),
   setModel: (id: string, selection: BotSelection) => request<BotRoom>(room(id) + "/model", selection, "PUT"),
   library: () => request<BotLibrary>("library"),
-  progress: (id: string) => request<Pick<BotMessage, "id" | "state" | "body" | "trace">[]>(room(id) + "/progress"),
+  progress: (id: string) => request<Pick<BotMessage, "id" | "state" | "body" | "trace" | "run">[]>(room(id) + "/progress"),
   create: (input: BotCreate) => request<BotRoom>("rooms", input),
   detail: (id: string, before?: number) => request<BotDetail>(room(id) + (before ? "?before=" + before : "")),
   updateGroup: (id: string, revision: number, settings: BotGroupSettings) =>

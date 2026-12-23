@@ -1,0 +1,124 @@
+export type MonitorProject = { id: number; display_name: string; name: string };
+export type Target = {
+  projectId?: number | null;
+  projectName?: string;
+  databases?: string[] | null;
+  paused?: boolean;
+  id: string;
+  name: string;
+  engine: string;
+  hostId: string;
+  warn: number;
+  critical: number;
+};
+export type Row = {
+  database?: string | null;
+  original?: boolean;
+  executions?: number | null;
+  averageMs?: number | null;
+  sqlCpuMs?: number | null;
+  memoryMb?: number | null;
+  cpuPercent?: number | null;
+  username?: string | null;
+  machine?: string | null;
+  previousId?: string | null;
+  previousSql?: string | null;
+  sqlId?: string | null;
+  sid: number;
+  key: string;
+  program: string;
+  sql: string;
+  fingerprint: string;
+  seconds: number | null;
+  wait: string;
+  waitSeconds: number;
+  blocker: number;
+  idle: boolean;
+  transaction: boolean;
+  cpu: number | null;
+  reads: number | null;
+  reliable: boolean;
+  remoteInstance: number | null;
+};
+export type Chain = {
+  root: number;
+  longest: number;
+  count: number;
+  cycle: boolean;
+  remoteInstance: number | null;
+};
+export type CompletedSql = {
+  database: string;
+  sql: string;
+  startedAt: number;
+  elapsedMs: number;
+  cpuMs: number;
+  logicalReads: number;
+  executions: number;
+  truncated: boolean;
+};
+
+export type Frame = {
+  recentSql?: { at: number; rows: CompletedSql[]; warning?: string | null } | null;
+  oracleAllocatedGb?: number | null;
+  warning?: string | null;
+  hostCpu?: number | null;
+  hostFreeGb?: number | null;
+  hostTotalGb?: number | null;
+  at: number;
+  rows: Row[];
+  chains: Chain[];
+  error: string | null;
+};
+export type Point = {
+  at: number;
+  active: number;
+  slow: number;
+  blocked: number;
+  longest: number;
+  error: string | null;
+  cpu: number | null;
+  availableGb: number | null;
+  rx: number | null;
+  tx: number | null;
+  diskMs: number | null;
+};
+export type Host = {
+  hostId: string;
+  at: number;
+  interval: number;
+  cpu: number;
+  availableGb: number;
+  totalGb?: number;
+  diskMs: number | null;
+  rx: number;
+  tx: number;
+  processes: {
+    name: string;
+    cpu: number;
+    memoryMb: number;
+    pid?: number;
+    startedAt?: number;
+    readBytes?: number;
+    writtenBytes?: number;
+  }[];
+  networks: { name: string; rx: number; tx: number }[];
+};
+export type Incident = {
+  key: string;
+  kind: string;
+  sid: number;
+  start: number;
+  last: number;
+  peak: number;
+  duration: number;
+  hits: number;
+  status: string;
+  end: number | null;
+};
+export type DataSet = {
+  points: Point[];
+  frame: Frame | null;
+  host: Host | null;
+  events: Incident[];
+};

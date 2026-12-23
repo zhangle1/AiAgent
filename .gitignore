@@ -46,3 +46,5 @@ Thumbs.db
 /backed/appsettings.dev.json
 /backed/appsettings.local.json
 /backed/appsettings.json
+
+/tools/performance-probe/target/

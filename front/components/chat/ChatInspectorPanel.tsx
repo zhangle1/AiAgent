@@ -8,7 +8,8 @@ import { getCodeProjectRuntime, getCodeRuntimeLogs } from "@/lib/code-runtime-ap
 import { createProjectMarkdownDirectory, deleteProjectMarkdownDocument, getCodeFile, getProjectMarkdownDirectories, getProjectMarkdownDocuments, importProjectDocuments, previewProjectDocument, projectDocumentFileUrl, projectMarkdownDocumentDownloadUrl } from "@/lib/code-repository-api";
 import type { CodeProject, CodeProjectMarkdownDirectory, CodeProjectMarkdownDocument, CodeProjectMarkdownDocumentContent } from "@/lib/code-repository-types";
 import type { CodeProjectRuntime, CodeRuntimeLog } from "@/lib/code-runtime-types";
-import { getChatFileExtraction, getChatUploadText, getMyChatUploads, myChatUploadContentUrl, type ChatFileAttachment, type ChatFileExtractionPreview, type ChatUploadFile } from "@/lib/chat-api";
+import dynamic from "next/dynamic";
+import { isChatWorkbook, type ChatWorkbook, getChatFileExtraction, getChatUploadText, getMyChatUploads, myChatUploadContentUrl, type ChatFileAttachment, type ChatFileExtractionPreview, type ChatUploadFile } from "@/lib/chat-api";
 import type { ChatPrototypeOutput } from "@/lib/chat-prototype";
 import { ChatPrototypePanel } from "@/components/prototype-studio/ChatPrototypePanel";
 import type { OntologyAttachment, OntologyModel, OntologySummary } from "@/lib/ontology-types";
@@ -20,7 +21,10 @@ export type ChatCodeFileReference = {
   filePath: string;
   line?: number;
 };
-type WorkspaceTab = "preview" | "file" | "documents" | "chapter" | "uploads" | "tasks" | "terminal" | "ontology" | "prototype";
+
+const ChatWorkbookPanel = dynamic(() => import("./ChatWorkbookPanel"), { ssr: false, loading: () => <p className="p-4 text-xs">正在加载表格…</p> });
+
+type WorkspaceTab = "workbook" | "preview" | "file" | "documents" | "chapter" | "uploads" | "tasks" | "terminal" | "ontology" | "prototype";
 
 function terminalPanelWidth(viewportWidth: number) {
   const minimum = Math.min(360, Math.max(280, Math.round(viewportWidth * 0.45)));
@@ -29,6 +33,7 @@ function terminalPanelWidth(viewportWidth: number) {
 }
 
 export function ChatInspectorPanel({ isOpen, project, fileReference, requestedTab, requestToken, requestedMarkdownDocument, requestedKnowledgeChapter, requestedDocumentAttachment, refreshToken, onAttachLibraryFile, libraryScope, onInsertMarkdownReference, onPrepareAgentMarkdown, onInsertOntologyContext, onAttachOntology, onOntologyModelChange, onClose, prototypeMessages = [], requestedPrototypeDocument, requestedPrototypeOutput }: { requestedPrototypeOutput?: ChatPrototypeOutput | null; requestedPrototypeDocument?: CodeProjectMarkdownDocument | null; prototypeMessages?: { id: string; content: string }[]; isOpen: boolean; project: CodeProject | null; fileReference: ChatCodeFileReference | null; requestedTab?: WorkspaceTab | null; requestToken?: number; requestedMarkdownDocument?: CodeProjectMarkdownDocument | null; requestedKnowledgeChapter?: KnowledgeChapterReference | null; requestedDocumentAttachment?: ChatFileAttachment | null; refreshToken?: number; libraryScope?: string; onAttachLibraryFile?: (file: File) => Promise<void>; onInsertMarkdownReference?: (document: CodeProjectMarkdownDocument) => void; onPrepareAgentMarkdown?: (prompt: string) => void; onInsertOntologyContext?: (text: string) => void; onAttachOntology?: (attachment: OntologyAttachment) => void; onOntologyModelChange?: (previous: OntologySummary, next: OntologyModel | null) => void; onClose: () => void }) {
+  const [workbook, setWorkbook] = useState<ChatWorkbook | null>(null);
   const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
   const [activeTab, setActiveTab] = useState<WorkspaceTab | null>(null);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
@@ -67,7 +72,7 @@ export function ChatInspectorPanel({ isOpen, project, fileReference, requestedTa
     if (!requestedTab) return;
     setTabs((current) => current.includes(requestedTab) ? current : [...current, requestedTab]);
     setActiveTab(requestedTab);
-    if (requestedTab === "terminal" || requestedTab === "ontology" || requestedTab === "prototype") setPanelWidth(terminalPanelWidth(window.innerWidth));
+    if (requestedTab === "workbook" || requestedTab === "terminal" || requestedTab === "ontology" || requestedTab === "prototype") setPanelWidth(terminalPanelWidth(window.innerWidth));
   }, [requestedTab, requestToken]);
 
   useEffect(() => {
@@ -79,17 +84,23 @@ export function ChatInspectorPanel({ isOpen, project, fileReference, requestedTa
 
   useEffect(() => {
     if (!requestedDocumentAttachment) return;
+    if (isChatWorkbook(requestedDocumentAttachment.file_name)) {
+      setWorkbook({ ...requestedDocumentAttachment, session_id: libraryScope });
+      setRequestedExtraction(null);
+      setLoadingUploads(false);
+      return;
+    }
     let disposed = false;
     setTabs((current) => current.includes("uploads") ? current : [...current, "uploads"]);
     setActiveTab("uploads");
     setRequestedExtraction(null);
     setLoadingUploads(true);
-    void getChatFileExtraction(requestedDocumentAttachment.id)
+    void getChatFileExtraction(requestedDocumentAttachment.id, libraryScope)
       .then((value) => { if (!disposed) setRequestedExtraction(value); })
       .catch((ex) => { if (!disposed) setError(ex instanceof Error ? ex.message : "无法读取文本提取结果。"); })
       .finally(() => { if (!disposed) setLoadingUploads(false); });
     return () => { disposed = true; };
-  }, [requestedDocumentAttachment]);
+  }, [requestedDocumentAttachment, libraryScope]);
 
   useEffect(() => {
     if (!isOpen || !requestedExtraction || activeTab !== "uploads") return;
@@ -256,7 +267,7 @@ export function ChatInspectorPanel({ isOpen, project, fileReference, requestedTa
     setTabs((current) => current.includes(nextTab) ? current : [...current, nextTab]);
     setActiveTab(nextTab);
     setAddMenuOpen(false);
-    if ((nextTab === "terminal" || nextTab === "ontology" || nextTab === "prototype") && typeof window !== "undefined") {
+    if ((nextTab === "workbook" || nextTab === "terminal" || nextTab === "ontology" || nextTab === "prototype") && typeof window !== "undefined") {
       setPanelWidth(terminalPanelWidth(window.innerWidth));
     }
   }
@@ -395,8 +406,10 @@ export function ChatInspectorPanel({ isOpen, project, fileReference, requestedTa
           <div className="border-b border-slate-100 px-4 py-3"><p className="truncate text-xs font-semibold text-slate-800">{file?.path || fileReference?.filePath || "选择代码引用以查看文件"}</p><p className="mt-1 text-[11px] text-slate-400">{file ? `${file.line_count} 行` : "代码文件仅在已注册仓库范围内读取"}</p></div>
           {loadingFile ? <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-sm text-slate-500"><Loader2 size={15} className="animate-spin"/>读取文件中…</div> : file ? <pre ref={codeScrollRef} className="workspace-scroll min-h-0 flex-1 overflow-auto bg-slate-950 py-3 text-[12px] leading-6 text-slate-100">{lines.map((content, index) => { const number = index + 1; const highlighted = number === line; return <div data-code-line={number} key={number} className={`flex min-w-max px-4 ${highlighted ? "bg-amber-300/20 ring-1 ring-inset ring-amber-300/50" : ""}`}><span className="mr-4 w-10 select-none text-right text-slate-500">{number}</span><code className="whitespace-pre">{content || " "}</code></div>; })}{file.line_count > lines.length && <p className="px-4 pt-2 text-slate-500">为保持面板流畅，仅显示前 {lines.length} 行。</p>}</pre> : <div className="flex min-h-0 flex-1 items-center justify-center px-8 text-center text-sm leading-6 text-slate-500">从聊天结果中的代码引用卡片打开文件。</div>}
         </div>
+      ) : activeTab === "workbook" ? (
+        workbook && <ChatWorkbookPanel key={workbook.id} file={workbook} />
       ) : activeTab === "uploads" ? (
-        <>{requestedExtraction ? <UploadsTab uploads={uploads} selectedUpload={selectedUpload} requestedExtraction={requestedExtraction} loading={loadingUploads} onSelect={(item) => { setRequestedExtraction(null); setSelectedUpload(item); }} /> : <ChatLibraryPanel key={`${project?.id}:${libraryScope}`} projectId={project?.id ?? null} refreshToken={refreshToken} onInsert={onInsertMarkdownReference} onAttach={onAttachLibraryFile} onPreview={(document) => { setSelectedMarkdownDocument(document); openTab("documents"); }} />}{requestedExtraction && <button type="button" onClick={() => setRequestedExtraction(null)} className="border-t border-slate-200 p-3 text-xs text-blue-600">返回资料库</button>}</>
+        <>{requestedExtraction ? <UploadsTab uploads={uploads} selectedUpload={selectedUpload} requestedExtraction={requestedExtraction} loading={loadingUploads} onSelect={(item) => { setRequestedExtraction(null); setSelectedUpload(item); }} /> : <ChatLibraryPanel key={`${project?.id}:${libraryScope}`} projectId={project?.id ?? null} refreshToken={refreshToken} onInsert={onInsertMarkdownReference} onAttach={onAttachLibraryFile} onWorkbook={file => { setWorkbook(file); openTab("workbook"); }} onPreview={(document) => { setSelectedMarkdownDocument(document); openTab("documents"); }} />}{requestedExtraction && <button type="button" onClick={() => setRequestedExtraction(null)} className="border-t border-slate-200 p-3 text-xs text-blue-600">返回资料库</button>}</>
       ) : activeTab === "chapter" && requestedKnowledgeChapter ? (
         <KnowledgeChapterTab chapter={requestedKnowledgeChapter} />
       ) : activeTab === "documents" ? (
@@ -429,6 +442,7 @@ export function ChatInspectorPanel({ isOpen, project, fileReference, requestedTa
 }
 
 function workspaceTabMeta(tab: WorkspaceTab) {
+  if (tab === "workbook") return { label: "Excel", icon: FileText };
   if (tab === "prototype") return { label: "原型设计", icon: FileCode2 };
   if (tab === "ontology") return { label: "本体模型", icon: FolderPlus };
   if (tab === "file") return { label: "文件", icon: FileCode2 };

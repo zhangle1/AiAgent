@@ -6,6 +6,7 @@ AiAgent 将 Codex 本地代理使用的模型从本机 Codex CLI 默认值中解
 
 部分内置模型：
 
+- `gpt-6.3-astra`：GPT-6.3 Astra，适合复杂编码、视觉设计与研究。
 - `gpt-6.2-sol`：GPT-6.2 Sol，适合日常编码、写作与多步骤任务。
 - `gpt-6.2-astra`：GPT-6.2 Astra，适合跨模块编码、复杂推理与长时间任务。
 - `gpt-6.1-sol`：GPT-6.1 Sol，适合复杂编码、长时间任务与 Agent 工作流。
@@ -100,3 +101,9 @@ Codex 运行租约的缓存键必须包含模型 ID。这样同一个浏览器�
 - 目录版本 6 为旧策略启用两个新模型，保留原默认模型、推理配置、切换权限和旧模型的启用状态。管理员保存版本 6 的策略后，可以关闭任一新模型。
 - 普通聊天与目标模式都通过 `turn/start.effort` 传递推理等级。
 - 本次验证使用 Codex CLI `0.170.0`。在部署机器上可执行 `npm install -g @openai/codex@latest`，重启后端以启动新版 CLI 的 worker。模型可用性取决于后端运行账户。参见 [Codex 模型选择](https://learn.chatgpt.com/docs/models?surface=cli)。
+
+## GPT-6.3 Astra 支持（2026-12-14）
+
+- Codex app-server 接收 `gpt-6.3-astra`，支持原生图片输入和 `low/medium/high/xhigh/max` 推理等级。参见 [模型规格](https://developers.openai.com/api/docs/models/gpt-6.3-astra)。
+- 目录版本 7 为旧策略启用 GPT-6.3 Astra，保留已有默认模型、推理设置和聊天切换权限。管理员保存策略后可持续关闭此模型。
+- 后端通过 ChatGPT 账号使用 GPT-6.3 Astra 时，需要 Codex CLI `0.177.1` 或更新版本，以及具备该模型权限的账户。参见 [Codex 模型可用性](https://help.openai.com/en/articles/20001275-chatgpt-work-and-codex)。

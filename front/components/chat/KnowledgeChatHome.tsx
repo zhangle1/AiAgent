@@ -15,17 +15,20 @@ import { ChatComposerMenu } from "@/components/chat/ChatComposerMenu";
 import { ChatModelPicker, ChatModelPickerButton, type ChatModelGroup, type ChatModelProvider } from "@/components/chat/ChatModelPicker";
 import { useChatPromptSuggestion } from "@/components/chat/useChatPromptSuggestion";
 import { ChatDrawingDialog } from "@/components/chat/ChatDrawingDialog";
-import { ChatMessageNavigation } from "@/components/chat/ChatMessageNavigation";
-import { chatSurface, nearChatBottom, submitChatOnEnter } from "./ChatSurface";
+import { ChatTimeline, type HistoryPage } from "./ChatTimeline";
+import type { Question } from "./ChatMessageNavigation";
+import { chatSurface, submitChatOnEnter } from "./ChatSurface";
 import type { ChatGoalRequest } from "@/lib/chat-goal-types";
 import { getChatClipboardFiles, isChatImageFile } from "@/lib/chat-clipboard";
 
 import { memo, type FormEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
+import { usePerformanceChatDraft } from "@/components/performance-monitor/PerformanceChatDraft";
+import { performanceHandoffParam } from "@/lib/performance-monitor-report";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Activity, ArrowUp, BookOpen, Braces, Check, ChevronDown, ChevronRight, Copy, Eye, FileCode2, FileText, FolderSearch, Globe2, ListTodo, Loader2, Menu, Mic, Plus, RefreshCw, Search, ShieldAlert, ShieldCheck, Sparkles, Square, Terminal, UserRound, X, ZoomIn, ZoomOut } from "lucide-react";
-import { chatImagePreviewUrl, deleteChatFile, deleteChatImage, persistedChatImageUrl, uploadChatDrawing, uploadChatFile, uploadChatImage, type ChatDebugTraceEvent, type ChatFileAttachment, type ChatImageAttachment, type ChatStreamEvent, type CodexSandboxMode } from "@/lib/chat-api";
+import { isChatWorkbook, isOriginalFile, myChatUploadContentUrl, chatImagePreviewUrl, deleteChatFile, deleteChatImage, persistedChatImageUrl, uploadChatDrawing, uploadChatFile, uploadChatImage, type ChatDebugTraceEvent, type ChatFileAttachment, type ChatImageAttachment, type ChatStreamEvent, type CodexSandboxMode } from "@/lib/chat-api";
 import { ChatDeliveryQueue } from "./ChatDeliveryQueue";
 import { getChatRetryAction, useChatStreams, type ChatStreamRecord, type ObservedChatDelivery } from "@/components/chat/ChatStreamProvider";
 import { ChatRetryNotice } from "@/components/chat/ChatRetryNotice";
@@ -45,10 +48,10 @@ import type { TranslationKey } from "@/i18n/dictionaries";
 import type { KnowledgeBase, KnowledgeCitation, KnowledgeResourceNode } from "@/lib/knowledge-types";
 import type { CodeProject, CodeProjectMarkdownDocument, CodeProjectReference, SelectedGitCommit } from "@/lib/code-repository-types";
 import { useI18n } from "@/i18n/I18nProvider";
-import { cancelAgentRun, getAgentRun, getSession, getSessionDiagnostics, listAgentRuns, type AgentRunDetail, type AgentRunSummary, type ChatDebugTraceRecord, type SessionDetail } from "@/lib/session-api";
+import { cancelAgentRun, getAgentRun, getQuestionIndex, getSession, getSessionDiagnostics, listAgentRuns, type AgentRunDetail, type AgentRunSummary, type ChatDebugTraceRecord, type SessionDetail } from "@/lib/session-api";
 import { CODEX_POLICY_CHANGED_EVENT, getAgentProviderEnvironments, getCodexModelPolicy, getImageOcrPolicy, type AgentProviderEnvironment, type CodexModelPolicy, type ImageOcrPolicy } from "@/lib/agent-provider-api";
 
-type InspectorTab = "preview" | "file" | "documents" | "chapter" | "uploads" | "tasks" | "terminal" | "ontology" | "prototype";
+type InspectorTab = "workbook" | "preview" | "file" | "documents" | "chapter" | "uploads" | "tasks" | "terminal" | "ontology" | "prototype";
 
 type ChatImagePreview = ChatImageAttachment & { previewUrl: string };
 
@@ -74,6 +77,8 @@ export type EmbeddedPrototypeFile = {
 };
 
 type ChatMessage = {
+  historyId?: number;
+  previousId?: number;
   id: string;
   role: "user" | "assistant";
   content: string;
@@ -134,8 +139,25 @@ function parseHistoryMessageTime(value: string): number {
   return Date.parse(hasNoZone ? `${value}Z` : value);
 }
 
+const historyPageSize = 50;
+
+function mergePage(current: ChatMessage[], incoming: ChatMessage[]) {
+  const seen = new Set(current.map(row => row.historyId));
+  const added = incoming.filter(row => !seen.has(row.historyId));
+  if (!added.length) return current;
+  const merged: ChatMessage[] = [];
+  let i = 0;
+  for (const row of current) {
+    while (i < added.length && added[i].historyId! < (row.historyId ?? Infinity)) merged.push(added[i++]);
+    merged.push(row);
+  }
+  return merged.concat(added.slice(i));
+}
+
 function toHistoryMessages(session: SessionDetail): ChatMessage[] {
-  return session.messages.map((message) => ({
+  return session.messages.map((message, index) => ({
+    historyId: message.id,
+    previousId: index ? session.messages[index - 1].id : session.previous_message_id ?? undefined,
     id: String(message.id),
     role: message.role,
     content: message.content,
@@ -223,6 +245,7 @@ function applyStreamEvent(message: ChatMessage, event: ChatStreamEvent, t: (key:
 type StreamProjection = { count: number; last: ChatStreamEvent; message: ChatMessage };
 
 function mergeStreamMessages(items: ChatMessage[], streams: ChatStreamRecord[], t: (key: TranslationKey) => string, projections: WeakMap<ChatStreamEvent, StreamProjection>): ChatMessage[] {
+  if (!streams.length) return items;
   const hidden = new Set(streams.filter(stream => stream.deliveryState).map(stream => `stream:${stream.id}`));
   const next = items.filter(item => !hidden.has(item.id));
   for (const stream of streams) {
@@ -283,6 +306,8 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   const router = useRouter();
   const searchParams = useSearchParams();
   const requestedSessionId = embedded ? (embeddedSessionId ?? null) : searchParams.get("session");
+  const performanceDrafts = usePerformanceChatDraft();
+  const performanceDraftId = !embedded && !requestedSessionId ? searchParams.get(performanceHandoffParam) : null;
   const requestedTemplateHandoff = searchParams.get("template_handoff");
   const requestedProjectId = Number(searchParams.get("project")) || null;
   const requestedNewSessionKey = embedded ? null : searchParams.get("new");
@@ -370,9 +395,11 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   const [requestedKnowledgeChapter, setRequestedKnowledgeChapter] = useState<KnowledgeChapterReference | null>(null);
   const [markdownDocumentsRefreshToken, setMarkdownDocumentsRefreshToken] = useState(0);
   const [fileReference, setFileReference] = useState<ChatCodeFileReference | null>(null);
-  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
-  const scrollPositionsRef = useRef(new Map<string, number>());
-  const shouldStickToBottomRef = useRef(true);
+  const [bottomRequest, setBottomRequest] = useState(0);
+  const [olderQuestions, setOlderQuestions] = useState<Question[]>([]);
+  const retryHistory = useRef<(id: string) => void>(() => {});
+  const retryRequest = useRef<AbortController | null>(null);
+
   const contextPickerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeComposerRef = useRef<HTMLDivElement | null>(null);
@@ -519,7 +546,42 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   />;
   const sessionStreams = useMemo(() => Object.values(streams).filter((stream) => stream.sessionId === activeSessionId), [activeSessionId, streams]);
   const projections = useMemo(() => new WeakMap<ChatStreamEvent, StreamProjection>(), [t]);
-  const displayMessages = useMemo(() => mergeStreamMessages(messages, sessionStreams, t, projections), [messages, sessionStreams, t, projections]);
+  const questions = useMemo(() => {
+    const all = new Map(olderQuestions.map(question => [question.id, question]));
+    const local: Question[] = [];
+    for (const message of messages) {
+      if (message.role !== "user") continue;
+      if (message.historyId) all.set(message.id, message);
+      else local.push(message);
+    }
+    return [...all.values()].sort((a, b) => Number(a.id) - Number(b.id)).concat(local);
+  }, [messages, olderQuestions]);
+
+  const loadPage = useCallback(async (page: HistoryPage, signal: AbortSignal) => {
+    if (!activeSessionId) throw new Error("会话不存在");
+    const session = await getSession(activeSessionId, { ...page, limit: historyPageSize, signal });
+    const current = historyRef.current;
+    if (signal.aborted || !current || current.sessionId !== session.id) return;
+    const incoming = toHistoryMessages(session);
+    if (!incoming.length || ("fromMessageId" in page && page.exact && incoming[0].historyId !== page.fromMessageId))
+      throw new Error("未找到历史记录");
+    current.messages = mergePage(current.messages, incoming);
+    setMessages(items => mergePage(items, incoming));
+  }, [activeSessionId]);
+
+  // Keep the measured list and inspector inputs stable while the current answer grows.
+  const live = sessionStreams.length === 1 && sessionStreams[0].status === "streaming" && !sessionStreams[0].deliveryState
+    ? sessionStreams[0] : undefined;
+  const liveId = live && `stream:${live.id}`;
+  const stableRows = useMemo(() => {
+    if (!liveId || messages.some(row => row.id === liveId)) return messages;
+    return messages.concat({ id: liveId, role: "assistant", content: "", status: "streaming" });
+  }, [messages, liveId]);
+  const displayMessages = useMemo(() => liveId ? stableRows : mergeStreamMessages(messages, sessionStreams, t, projections),
+    [liveId, stableRows, messages, sessionStreams, t, projections]);
+  const liveAnswer = useMemo(() => live ? mergeStreamMessages([], [live], t, projections)[0] : null, [live, t, projections]);
+  const prototypeMessages = useMemo(() => displayMessages.filter(row => row.role === "assistant" &&
+    row.status !== "streaming" && row.status !== "error" && row.status !== "stopped"), [displayMessages]);
   const sending = sessionStreams.some((stream) => stream.status === "streaming" && !stream.deliveryState);
   const supportsPromptSuggestions = !embedded && selectedAgentId === "codex" && !currentCodexModel?.profile_name;
   const promptSuggestions = useChatPromptSuggestion({
@@ -652,11 +714,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
 
   useEffect(() => {
     const controller = new AbortController();
-    const previousSessionId = activeSessionIdRef.current;
-    const currentContainer = messagesScrollRef.current;
-    if (previousSessionId && previousSessionId !== requestedSessionId && currentContainer) {
-      scrollPositionsRef.current.set(previousSessionId, currentContainer.scrollTop);
-    }
+    setOlderQuestions([]);
     if (!requestedSessionId) {
       pendingSessionIdRef.current = null;
       historyRef.current = null;
@@ -672,6 +730,18 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
       setPendingMarkdownDocuments([]);
       setPendingProjectReferences([]);
       setError(null);
+      if (performanceDraftId) {
+        const draft = performanceDrafts?.read(performanceDraftId);
+        if (draft) {
+          setInput(draft.message);
+          if (draft.attachment) {
+            setSelectedAgentId("codex");
+            setDocumentAttachments([draft.attachment]);
+          }
+        } else {
+          setError("性能报告草稿已失效，请从性能监测重新打开。");
+        }
+      }
       return;
     }
     if (requestedSessionId === pendingSessionIdRef.current) {
@@ -679,11 +749,16 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
       return;
     }
     setVisualizationType(null);
-    void getSession(requestedSessionId, { signal: controller.signal })
+    // Skip an entry that was already abandoned during mount or a rapid route change.
+    const start = window.setTimeout(() => void getSession(requestedSessionId, { limit: historyPageSize, signal: controller.signal })
       .then((session) => {
         if (controller.signal.aborted) return;
         const draft = session.messages.length === 0 ? sessionDraft(session.preferences) : null;
-        shouldStickToBottomRef.current = !scrollPositionsRef.current.has(session.id);
+        if (session.previous_message_id && session.messages.length) {
+          void getQuestionIndex(session.id, session.messages[0].id, controller.signal).then(index => {
+            if (!controller.signal.aborted) setOlderQuestions(index.map(q => ({ id: String(q.id), content: q.preview })));
+          }).catch(() => { /* Loaded questions remain navigable when the preview index is unavailable. */ });
+        }
         setActiveSessionId(session.id);
         const savedKnowledgeBases = Array.isArray(session.preferences.knowledge_base_names)
           ? session.preferences.knowledge_base_names.filter((name): name is string => typeof name === "string")
@@ -705,9 +780,9 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
       })
       .catch((ex) => {
         if (!controller.signal.aborted) setError(ex instanceof Error ? ex.message : t("chat.errorLoadKnowledge"));
-      });
-    return () => controller.abort();
-  }, [clearFinishedStreams, requestedNewSessionKey, requestedSessionId, t]);
+      }), 0);
+    return () => { window.clearTimeout(start); controller.abort(); };
+  }, [clearFinishedStreams, performanceDraftId, performanceDrafts, requestedNewSessionKey, requestedSessionId, t]);
 
   useEffect(() => {
     let timer: number | undefined;
@@ -725,12 +800,13 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
         refresh = controller;
         const previous = historyRef.current?.sessionId === sessionId ? historyRef.current : null;
         const afterMessageId = previous?.lastId;
-        void getSession(sessionId, { afterMessageId, signal: controller.signal })
+        void getSession(sessionId, { afterMessageId, limit: afterMessageId ? undefined : historyPageSize, signal: controller.signal })
           .then((session) => {
             if (controller.signal.aborted || sessionId !== session.id || activeSessionIdRef.current !== sessionId) return;
             const incoming = toHistoryMessages(session);
             const isIncremental = !!previous && afterMessageId !== undefined && session.messages_after_id === afterMessageId;
-            const persisted = isIncremental ? previous.messages.concat(incoming) : incoming;
+            const persisted = isIncremental && historyRef.current?.sessionId === sessionId
+              ? mergePage(historyRef.current.messages, incoming) : incoming;
             historyRef.current = { sessionId, messages: persisted, lastId: session.messages.at(-1)?.id ?? (isIncremental ? afterMessageId : undefined) };
             setSelectedProjectId(session.project_id ?? null);
             setMessages(persisted);
@@ -754,18 +830,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
     };
   }, [clearFinishedStreams]);
 
-  useLayoutEffect(() => {
-    const container = messagesScrollRef.current;
-    if (!container || !activeSessionId) return;
-    if (shouldStickToBottomRef.current) {
-      container.scrollTop = container.scrollHeight;
-      return;
-    }
-    const savedScrollTop = scrollPositionsRef.current.get(activeSessionId);
-    if (savedScrollTop !== undefined) {
-      container.scrollTop = Math.min(savedScrollTop, Math.max(0, container.scrollHeight - container.clientHeight));
-    }
-  }, [activeSessionId, displayMessages, sending]);
+  useEffect(() => () => retryRequest.current?.abort(), [activeSessionId]);
 
   useEffect(() => {
     // KnowledgeScopePicker owns its trigger/panel boundary and draft cancellation.
@@ -1105,6 +1170,40 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
     focusComposerAt(prompt.length);
   }
 
+  useLayoutEffect(() => {
+    // Memoized bubbles outlive page inserts. Resolve the clicked ID against the latest rows.
+    retryHistory.current = async id => {
+      retryRequest.current?.abort();
+      const controller = new AbortController();
+      retryRequest.current = controller;
+      let rows = displayMessages;
+      let index = rows.findIndex(row => row.id === id);
+      try {
+        while (index >= 0) {
+          const row = rows[index];
+          if (row.previousId && row.previousId !== rows[index - 1]?.historyId && activeSessionId) {
+            const page = await getSession(activeSessionId, {
+              beforeMessageId: row.historyId, limit: historyPageSize, signal: controller.signal,
+            });
+            if (controller.signal.aborted || !page.messages.length) return;
+            rows = toHistoryMessages(page);
+            index = rows.length;
+          }
+          const question = rows[--index];
+          if (question?.role !== "user") continue;
+          void sendMessage(question.content, {
+            retryAssistantId: id, attachments: question.attachments,
+            documentAttachments: question.documentAttachments, markdownDocuments: question.markdownDocuments,
+            projectReferences: question.projectReferences, skillInvocations: question.skillInvocations ?? [],
+          });
+          return;
+        }
+      } catch (ex) {
+        if (!controller.signal.aborted) setError(ex instanceof Error ? ex.message : "原始提问加载失败");
+      }
+    };
+  });
+
   async function sendMessage(
     query: string,
     options?: {
@@ -1120,7 +1219,6 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
     const skillsForTurn = options?.retryAssistantId ? options.skillInvocations ?? []
       : typedSkill && !selectedSkills.some(skill => skill.id === typedSkill.id) ? [...selectedSkills, typedSkill] : selectedSkills;
     const attachmentsForTurn = options?.attachments ?? imageAttachments;
-    shouldStickToBottomRef.current = true;
     const documentAttachmentsForTurn = options?.documentAttachments ?? documentAttachments;
     const markdownDocumentsForTurn = options?.markdownDocuments ?? pendingMarkdownDocuments;
     const markdownReferences = mergeMarkdownDocumentReferences(extractMarkdownDocumentReferences(query), markdownDocumentsForTurn);
@@ -1195,6 +1293,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
     }
 
     setError(null);
+    if (!options?.retryAssistantId) setBottomRequest(value => value + 1);
     const assistantId = options?.retryAssistantId ?? createClientId();
     const startedAt = Date.now();
     if (options?.retryAssistantId) {
@@ -1450,15 +1549,22 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
       setError("每轮最多添加 4 个文件附件。");
       return;
     }
-    if (files.length > availableSlots) setError(`每轮最多添加 4 个文件，已选择前 ${availableSlots} 个。`);
+    const failures: string[] = [];
+    if (files.length > availableSlots) failures.push(`每轮最多添加 4 个文件，已选择前 ${availableSlots} 个。`);
+    const scope = documentOpenScope.current;
     setUploadingFiles(true);
     try {
       for (const file of files.slice(0, availableSlots)) {
-        const attachment = await uploadChatFile(file);
-        setDocumentAttachments((current) => [...current, attachment]);
+        if (scope !== documentOpenScope.current) return;
+        try {
+          const attachment = await uploadChatFile(file);
+          if (scope !== documentOpenScope.current) { await deleteChatFile(attachment.id); return; }
+          setDocumentAttachments((current) => [...current, attachment]);
+        } catch (ex) {
+          failures.push(file.name + " · " + (ex instanceof Error ? ex.message : "文件上传失败，请重试。"));
+        }
       }
-    } catch (ex) {
-      setError(ex instanceof Error ? ex.message : "文件上传失败，请重试。");
+      if (failures.length && scope === documentOpenScope.current) setError(failures.join("  "));
     } finally {
       setUploadingFiles(false);
     }
@@ -1521,9 +1627,9 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
   }
 
   function previewDocumentExtraction(attachment: ChatFileAttachment) {
-    if (attachment.extraction_status !== "ready") return;
+    if (!isChatWorkbook(attachment.file_name) && attachment.extraction_status !== "ready") return;
     setRequestedDocumentAttachment({ ...attachment });
-    openInspector("uploads");
+    openInspector(isChatWorkbook(attachment.file_name) ? "workbook" : "uploads");
   }
 
   const stopping = observedCanvasDelivery?.stopping || sessionStreams.some(stream => stream.status === "streaming" && stream.stopping);
@@ -1660,13 +1766,16 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
             {displayMessages.length === 0 ? (
               <EmptyState title={t("chat.heroTitle")} />
             ) : (
-              <div className="relative flex min-h-0 flex-1">
-              <div ref={messagesScrollRef} onScroll={(event) => {
-                const container = event.currentTarget;
-                if (activeSessionIdRef.current) scrollPositionsRef.current.set(activeSessionIdRef.current, container.scrollTop);
-                shouldStickToBottomRef.current = nearChatBottom(container);
-              }} className={chatSurface.history}>
-                {displayMessages.map((message, index) => {
+              <ChatTimeline key={`history:${activeSessionId ?? "new"}`} sessionId={activeSessionId}
+                messages={displayMessages} questions={questions} onPage={loadPage} bottomRequest={bottomRequest}
+                thinking={sending && (
+                  <div className="mt-5 flex items-center gap-2 text-[12px] text-[var(--muted-foreground)]">
+                    <Loader2 size={14} className="animate-spin" />
+                    {t("chat.thinking")}
+                  </div>
+                )}
+                renderMessage={row => {
+                  const message = liveAnswer && row.id === liveAnswer.id ? liveAnswer : row;
                   const failed = message.status === "error" && message.id.startsWith("stream:") ? streams[message.id.slice("stream:".length)] : undefined;
                   const dismissFailure = () => {
                     if (failed && !dismissFailedStream(failed.id)) return;
@@ -1674,7 +1783,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
                     setMessages(items => items.filter(item => item.id !== message.id));
                   };
                   return (
-                  <div key={message.id} data-chat-question={message.role === "user" ? message.id : undefined}>
+                  <>
                   <MessageBubble
                     message={message}
                     onDismissFailure={message.status === "error" ? dismissFailure : undefined}
@@ -1686,16 +1795,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
                               retryStream(failed.id);
                               return;
                             }
-                            const userMessage = findPreviousUserMessage(displayMessages, index);
-                            if (userMessage)
-                              void sendMessage(userMessage.content, {
-                                retryAssistantId: message.id,
-                                attachments: userMessage.attachments,
-                                documentAttachments: userMessage.documentAttachments,
-                                markdownDocuments: userMessage.markdownDocuments,
-                                projectReferences: userMessage.projectReferences,
-                                skillInvocations: userMessage.skillInvocations ?? [],
-                              });
+                            retryHistory.current(message.id);
                           }
                         : undefined
                     }
@@ -1706,22 +1806,14 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
                     scopedKnowledgeChapters={message.role === "assistant" ? scopedKnowledgeChapters : undefined}
                     projectId={selectedProjectId}
                     showDebugTrace={debugTraceEnabled}
+                    onWorkbook={previewDocumentExtraction}
                     onOpenPrototype={(output) => { setRequestedPrototypeDocument(null); setRequestedPrototypeOutput(output); openInspector("prototype"); }}
                     onOpenDiagnostics={openDiagnostics}
                   />
                   {failed && <ChatRetryNotice stream={failed} onRetry={() => retryStream(failed.id)} onCancel={dismissFailure} />}
-                  </div>
+                  </>
                   );
-                })}
-                {sending && (
-                  <div className="flex items-center gap-2 text-[12px] text-[var(--muted-foreground)]">
-                    <Loader2 size={14} className="animate-spin" />
-                    {t("chat.thinking")}
-                  </div>
-                )}
-              </div>
-              <ChatMessageNavigation key={activeSessionId ?? "new"} messages={displayMessages} scrollRef={messagesScrollRef} />
-              </div>
+                }} />
             )}
 
             {!embedded && activeSessionId && (
@@ -1798,10 +1890,15 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
                   {documentAttachments.map((attachment) => (
                     <div key={attachment.id} className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700">
                       <FileText size={15} className="shrink-0 text-blue-600" />
-                      <span className="max-w-44 truncate">{attachment.file_name}</span>
-                      <button type="button" onDoubleClick={() => void previewDocumentExtraction(attachment)} title={attachment.extraction_status === "ready" ? "双击查看实际提取文本" : "旧 Office 格式需先转换"} className={`shrink-0 select-none text-[10px] ${attachment.extraction_status === "ready" ? "cursor-zoom-in text-emerald-600" : "cursor-default text-amber-600"}`}>
-                        {attachment.extraction_status === "ready" ? "文本提取" : "需转换"}
-                      </button>
+                      {isChatWorkbook(attachment.file_name) ? (
+                        <button type="button" className="inline-flex min-w-0 items-center gap-2 hover:underline" title="在右侧预览工作簿，发送时由 Codex 读取原文件" onClick={() => previewDocumentExtraction(attachment)}>
+                          <span className="max-w-44 truncate">{attachment.file_name}</span><span className="text-[11px] text-emerald-700">预览表格 · 原件</span>
+                        </button>
+                      ) : <>
+                        <span className="max-w-44 truncate">{attachment.file_name}</span>
+                        {isOriginalFile(attachment) ? <span className="text-[11px] text-blue-700">Codex 读取原件</span> :
+                          <button type="button" onDoubleClick={() => previewDocumentExtraction(attachment)} title="双击查看提取文本" className="shrink-0 text-[10px] text-emerald-600">{attachment.extraction_status === "ready" ? "文本提取" : "需转换"}</button>}
+                      </>}
                       <button type="button" onClick={() => void removeDocument(attachment)} className="grid h-5 w-5 place-items-center rounded text-slate-400 hover:bg-slate-200 hover:text-slate-700" aria-label={`移除 ${attachment.file_name}`}>
                         <X size={13} />
                       </button>
@@ -1943,7 +2040,7 @@ export function KnowledgeChatHome({ embeddedSessionId, embedded = false, embedde
             </div>}
           </div>
         </section>
-        <ChatInspectorPanel requestedPrototypeOutput={requestedPrototypeOutput} requestedPrototypeDocument={requestedPrototypeDocument} prototypeMessages={displayMessages.filter(message => message.role === "assistant" && message.status !== "streaming" && message.status !== "error" && message.status !== "stopped")} key={`${selectedProject?.id}:${activeSessionId}`} libraryScope={activeSessionId ?? ""} onAttachLibraryFile={attachLibraryFile} isOpen={rightPanelOpen} project={selectedProject} fileReference={fileReference} requestToken={inspectorRequestToken} requestedTab={requestedInspectorTab} requestedMarkdownDocument={requestedMarkdownDocument} requestedKnowledgeChapter={requestedKnowledgeChapter} requestedDocumentAttachment={requestedDocumentAttachment} refreshToken={markdownDocumentsRefreshToken} onInsertMarkdownReference={appendMarkdownDocumentReference} onPrepareAgentMarkdown={prefillAgentMarkdownPrompt} onAttachOntology={setOntologyAttachment} onOntologyModelChange={updateAttachedModel} onInsertOntologyContext={(text) => prefillAgentMarkdownPrompt(input.trim() ? `${input}\n\n${text}` : text)} onClose={() => setRightPanelOpen(false)} />
+        <ChatInspectorPanel requestedPrototypeOutput={requestedPrototypeOutput} requestedPrototypeDocument={requestedPrototypeDocument} prototypeMessages={prototypeMessages} key={`${selectedProject?.id}:${activeSessionId}`} libraryScope={activeSessionId ?? ""} onAttachLibraryFile={attachLibraryFile} isOpen={rightPanelOpen} project={selectedProject} fileReference={fileReference} requestToken={inspectorRequestToken} requestedTab={requestedInspectorTab} requestedMarkdownDocument={requestedMarkdownDocument} requestedKnowledgeChapter={requestedKnowledgeChapter} requestedDocumentAttachment={requestedDocumentAttachment} refreshToken={markdownDocumentsRefreshToken} onInsertMarkdownReference={appendMarkdownDocumentReference} onPrepareAgentMarkdown={prefillAgentMarkdownPrompt} onAttachOntology={setOntologyAttachment} onOntologyModelChange={updateAttachedModel} onInsertOntologyContext={(text) => prefillAgentMarkdownPrompt(input.trim() ? `${input}\n\n${text}` : text)} onClose={() => setRightPanelOpen(false)} />
         {openDrawingScope === drawingScope && <ChatDrawingDialog key={drawingScope} onClose={closeDrawing} onSave={saveDrawing}
           attachmentFull={imageAttachments.length >= 4} imageNote={canAttachImages ? undefined : "发送此图片时，请选择已开启图片输入的 Codex 模型。"} />}
         {diagnosticDialogOpen && <ChatDiagnosticsDialog traces={storedDiagnostics} runs={agentRuns} loading={diagnosticsLoading} onClose={() => setDiagnosticDialogOpen(false)} />}
@@ -2950,11 +3047,12 @@ function copyPlainText(value: string) {
   return navigator.clipboard?.writeText(plainText);
 }
 
-export const MessageBubble = memo(function MessageBubble({ message, team, incoming, replyHeader, emptyReply, onRetry, onDismissFailure, onOpenCodeFile, onOpenCodeFileReference, onOpenProjectMarkdownDocument, onOpenKnowledgeChapter, scopedKnowledgeChapters, onPreviewImage, projectId, showDebugTrace, onOpenDiagnostics, onOpenPrototype }: {
+export const MessageBubble = memo(function MessageBubble({ message, onWorkbook, team, incoming, replyHeader, emptyReply, onRetry, onDismissFailure, onOpenCodeFile, onOpenCodeFileReference, onOpenProjectMarkdownDocument, onOpenKnowledgeChapter, scopedKnowledgeChapters, onPreviewImage, projectId, showDebugTrace, onOpenDiagnostics, onOpenPrototype }: {
   team?: boolean;
   incoming?: boolean;
   replyHeader?: React.ReactNode;
   emptyReply?: string;
+  onWorkbook?: (attachment: ChatFileAttachment) => void;
   onOpenPrototype?: (output: ChatPrototypeOutput) => void;
   message: ChatMessage;
   onRetry?: () => void;
@@ -3074,8 +3172,14 @@ export const MessageBubble = memo(function MessageBubble({ message, team, incomi
                 {message.documentAttachments.map((attachment) => (
                   <span key={attachment.id} className={"inline-flex max-w-full items-center gap-1 rounded-md px-2 py-1 text-[11px] " + (incoming || team ? "bg-white/80 text-slate-700" : "bg-white/15 text-white")}>
                     <FileText size={12} className="shrink-0" />
-                    <span className="max-w-44 truncate">{attachment.file_name}</span>
-                    <span className="opacity-75">{attachment.extraction_status === "ready" ? "文本提取" : "需转换"}</span>
+                    {onWorkbook && isChatWorkbook(attachment.file_name) ? (
+                      <button type="button" title="在右侧预览工作簿" onClick={() => onWorkbook(attachment)} className="inline-flex min-w-0 items-center gap-1 hover:underline">
+                        <span className="max-w-44 truncate">{attachment.file_name}</span><span>预览表格</span>
+                      </button>
+                    ) : <span className="max-w-44 truncate">{attachment.file_name}</span>}
+                    {isOriginalFile(attachment) && onWorkbook
+                      ? <a className="opacity-90 hover:underline" download={attachment.file_name} href={myChatUploadContentUrl(attachment.id)}>下载原件</a>
+                      : <span className="opacity-75">{isOriginalFile(attachment) ? "原件" : attachment.extraction_status === "ready" ? "文本提取" : "需转换"}</span>}
                   </span>
                 ))}
               </div>
@@ -3482,13 +3586,6 @@ function numberMeta(value: unknown) {
 function formatCompactNumber(value: number) {
   if (value >= 1000) return `${(value / 1000).toFixed(value >= 10000 ? 1 : 2)}k`;
   return String(value);
-}
-
-function findPreviousUserMessage(messages: ChatMessage[], assistantIndex: number) {
-  for (let index = assistantIndex - 1; index >= 0; index--) {
-    if (messages[index]?.role === "user") return messages[index];
-  }
-  return null;
 }
 
 function appendTrace(trace: string[] | undefined, item: string | null) {

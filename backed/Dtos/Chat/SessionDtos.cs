@@ -20,10 +20,19 @@ public class ChatSessionSummaryDto
     [JsonPropertyName("model")] public string? Model { get; set; }
 }
 
+public sealed class ChatQuestionDto
+{
+    [JsonPropertyName("id")] public long Id { get; set; }
+    [JsonPropertyName("preview")] public string Preview { get; set; } = string.Empty;
+}
+
 public sealed class ChatSessionDetailDto : ChatSessionSummaryDto
 {
     [JsonPropertyName("messages_after_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? MessagesAfterId { get; set; }
+    /// <summary>ID immediately before the first row in a requested page. IDs need not be consecutive.</summary>
+    [JsonPropertyName("previous_message_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? PreviousMessageId { get; set; }
     [JsonPropertyName("preferences")] public Dictionary<string, object?> Preferences { get; set; } = [];
     [JsonPropertyName("messages")] public List<ChatSessionMessageDto> Messages { get; set; } = [];
 }

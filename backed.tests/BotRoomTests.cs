@@ -255,6 +255,11 @@ public sealed partial class BotRoomTests : IDisposable
             if (onEvent != null)
             {
                 await onEvent(new() { Type = "tool", Content = "Codex 正在执行：PRIVATE_COMMAND" }, ct);
+                await onEvent(new() { Type = "tool", Content = "Codex 命令输出：PRIVATE_OUTPUT" }, ct);
+                await onEvent(new() { Type = "reasoning", Content = "PRIVATE_REASONING" }, ct);
+                await onEvent(new() { Type = "tool", Content = "Codex CLI 正在执行：rg PRIVATE_QUERY" }, ct);
+                await onEvent(new() { Type = "tool", Content = "Codex CLI 正在执行：Get-Content PRIVATE_FILE" }, ct);
+                await onEvent(new() { Type = "tool", Content = "Codex CLI 命令执行完成。" }, ct);
                 await onEvent(new() { Type = "content", Content = "正在核对任务" }, ct);
                 if (StreamGate != null) await StreamGate.Task.WaitAsync(ct);
             }
@@ -279,6 +284,7 @@ public sealed partial class BotRoomTests : IDisposable
         public async IAsyncEnumerable<LlmStreamChunk> StreamAsync(IReadOnlyList<LlmMessage> messages, string? modelId,
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
         {
+            yield return new LlmStreamChunk { ReasoningContent = "PRIVATE_REASONING", Model = "fixture-runtime" };
             yield return new LlmStreamChunk { Content = "o" };
             await CompleteAsync(messages, modelId, token);
             yield return new LlmStreamChunk { Content = "k", ProviderStreamCompleted = true };

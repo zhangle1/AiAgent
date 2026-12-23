@@ -44,7 +44,9 @@ public sealed partial class BotService
         return new([.. choices, .. Models()], unavailable);
     }
 
-    private BotModelSelection ResolveSelection(string? model, string? effort)
+    private BotModelSelection ResolveSelection(string? model, string? effort) => ResolveSelection(model, effort, out _);
+
+    private BotModelSelection ResolveSelection(string? model, string? effort, out string runtimeName)
     {
         if (IsCodex(model))
         {
@@ -53,6 +55,7 @@ public sealed partial class BotService
             try
             {
                 var value = policy.ResolveModel(id, effort);
+                runtimeName = string.IsNullOrWhiteSpace(value.AppServerModelId) ? value.Name : value.AppServerModelId;
                 return new(CodexPrefix + value.Id, value.ReasoningEffort);
             }
             catch (InvalidOperationException)
@@ -61,7 +64,9 @@ public sealed partial class BotService
             }
         }
         Require(string.IsNullOrEmpty(effort), "普通模型不支持设置 Codex 推理强度。");
-        return new(Models().FirstOrDefault(m => m.Id == model)?.Id ?? throw new BotError("请选择已配置的聊天模型。"), null);
+        var selected = ConfiguredModels().FirstOrDefault(m => m.Id == model) ?? throw new BotError("请选择已配置的聊天模型。");
+        runtimeName = selected.Model;
+        return new(selected.Id, null);
     }
 
     public BotSummary SetModel(AuthenticatedUser user, string id, BotModelSelection selection)
@@ -77,17 +82,20 @@ public sealed partial class BotService
         }
     }
 
-    private async Task<string> ReplyAsync(AiBotEntry turn, AiBotRoom bot, LlmMessage[] prompt, ProgressWriter progress, CancellationToken ct)
+    private async Task<string> ReplyAsync(AiBotEntry turn, AiBotRoom bot, LlmMessage[] prompt, ProgressWriter progress, CancellationToken ct, bool customerChat)
     {
-        var target = ResolveSelection(turn.Model ?? bot.Model, turn.Model == null ? bot.Effort : turn.Effort);
+        var target = ResolveSelection(turn.Model ?? bot.Model, turn.Model == null ? bot.Effort : turn.Effort, out var runtimeName);
         if (!IsCodex(target.Model))
         {
             var context = await PrepareMedia(turn, null, progress, ct);
             if (context.Length > 0) prompt = [.. prompt, new LlmMessage { Role = "user", Content = context }];
+            progress.SetModel(runtimeName);
             progress.Step("正在请求聊天模型");
             var finished = false;
             await foreach (var chunk in llm.StreamAsync(prompt, target.Model, ct))
             {
+                if (!string.IsNullOrWhiteSpace(chunk.Model)) progress.SetModel(chunk.Model);
+                if (!string.IsNullOrEmpty(chunk.ReasoningContent)) progress.Step("正在推理分析");
                 progress.Append(chunk.Content);
                 if (chunk.ProviderStreamCompleted || !string.IsNullOrEmpty(chunk.FinishReason)) finished = true;
             }
@@ -107,12 +115,15 @@ public sealed partial class BotService
         var request = new ChatCompleteRequest
         {
             RuntimeUserId = bot.UserId, SessionId = runtime, ClientRuntimeId = runtime, IsBotTurn = true, Agent = "codex",
-            CodeProjectId = bot.ProjectId, CodexSandboxMode = "read-only",
+            CodeProjectId = room.ProjectId, CodexSandboxMode = "read-only",
             CodexModelId = target.Model[CodexPrefix.Length..], CodexReasoningEffort = target.Effort,
-            Message = $"{prompt[0].Content}\n仅在所属项目内只读核对相关文件，标注路径。不得修改文件、提交、调用外部服务或读取凭据。\n{prompt[1].Content}"
+            Message = customerChat ? $"{prompt[0].Content}\n请在群所属项目内只读检查相关代码，核实问题后向客户解释原因、处理步骤和需要补充的信息。不得修改文件、提交、调用外部服务、读取凭据或其他会话。不要披露内部路径、源代码或敏感信息。\n{prompt[1].Content}"
+                : $"{prompt[0].Content}\n仅在所属项目内只读核对相关文件，标注路径。不得修改文件、提交、调用外部服务或读取凭据。\n{prompt[1].Content}"
         };
         // No browser-provided workspace, command, native thread binding or personal chat memory.
         await PrepareMedia(turn, request, progress, ct);
+        progress.SetModel(runtimeName, true, target.Effort);
+        progress.Step("正在请求 Codex");
         var response = await codex.CompleteAsync(request, progress.Event, ct);
         return response.Answer;
     }

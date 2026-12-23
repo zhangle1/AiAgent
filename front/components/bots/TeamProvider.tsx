@@ -1,21 +1,70 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { usePathname } from "next/navigation";
 import { bots } from "@/lib/bot-api";
 import type { BotDirectory, BotRoom, TeamEvent } from "@/lib/bot-types";
 
 const empty: BotDirectory = { contacts: [], projects: [], rooms: [] };
 const TeamContext = createContext({
-  open: false, setOpen: (_open: boolean) => {},
+  open: false, customer: false, setOpen: (_open: boolean) => {},
   directory: empty, connected: false, loaded: false, error: "",
   refresh: () => {}, upsert: (_room: BotRoom) => {}, markRead: (_room: BotRoom) => {},
 });
 export const useTeam = () => useContext(TeamContext);
 export const teamFrame = "aiagent:team-frame";
 
+// Presence belongs to the authenticated workspace, including tabs with no chat UI.
+const sections: Record<string, string> = {
+  chat: "chat", team: "team", settings: "settings", knowledge: "knowledge", tasks: "tasks",
+  "task-center": "tasks", "repository-maintenance": "repository", "work-canvas": "canvas",
+  "prototype-studio": "prototype", deliveries: "deliveries", "prompt-templates": "templates",
+  feedback: "feedback", "change-atlas": "changes",
+};
+
+function useTeamHeartbeat(open: boolean, customer: boolean) {
+  const pathname = usePathname();
+  const section = customer ? undefined : open ? "team" : sections[pathname.split("/")[1]];
+  const lastAction = useRef(0);
+  useEffect(() => {
+    const interval = 30_000;
+    if (!lastAction.current) lastAction.current = Date.now();
+    let request: AbortController | undefined;
+    const beat = () => {
+      request?.abort();
+      request = new AbortController();
+      const idleSeconds = Math.max(0, Math.floor((Date.now() - lastAction.current) / 1000));
+      void bots.heartbeat(idleSeconds, request.signal, section).catch(() => { /* Retry on the next tick or reconnect. */ });
+    };
+    const activity = () => {
+      if (document.hidden) return;
+      const now = Date.now();
+      const resumed = now - lastAction.current >= interval;
+      lastAction.current = now;
+      if (resumed) beat();
+    };
+    const inputs = ["pointermove", "pointerdown", "keydown", "wheel", "touchstart", "input", "focus"] as const;
+    for (const input of inputs) window.addEventListener(input, activity, { passive: true });
+    document.addEventListener("visibilitychange", activity);
+    window.addEventListener("online", beat);
+    window.addEventListener("pageshow", beat);
+    beat();
+    const timer = window.setInterval(beat, interval);
+    return () => {
+      window.clearInterval(timer);
+      request?.abort();
+      for (const input of inputs) window.removeEventListener(input, activity);
+      document.removeEventListener("visibilitychange", activity);
+      window.removeEventListener("online", beat);
+      window.removeEventListener("pageshow", beat);
+    };
+  }, [section]);
+}
+
 // Exactly one subscription for the signed-in workspace, including when project chat is in the foreground.
-export function TeamProvider({ children }: { children: ReactNode }) {
-  const [open, setOpen] = useState(false);
+export function TeamProvider({ children, customer = false }: { children: ReactNode; customer?: boolean }) {
+  const [open, setOpen] = useState(customer);
+  useTeamHeartbeat(open, customer);
   const [connected, setConnected] = useState(false);
   const [directory, setDirectory] = useState(empty);
   const [loaded, setLoaded] = useState(false);
@@ -96,11 +145,19 @@ export function TeamProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let source: EventSource;
     let retry = 0, fallback = 0, delay = 1500;
+    function beginFallback() {
+      if (fallback) return;
+      refresh();
+      fallback = window.setInterval(() => { if (!document.hidden) refresh(); }, 12000);
+    }
+    // Some proxies leave SSE pending without delivering either ready or an error.
+    const initialTimeout = window.setTimeout(beginFallback, 12000);
     function connect() {
       source = bots.events();
       source.onmessage = event => {
         const message: TeamEvent = JSON.parse(event.data);
         if (message.kind === "ready") {
+          window.clearTimeout(initialTimeout);
           window.clearInterval(fallback); fallback = 0; delay = 1500;
           setConnected(true);
           refresh();
@@ -109,6 +166,7 @@ export function TeamProvider({ children }: { children: ReactNode }) {
         } else if (message.kind === "read" && message.id && message.version) {
           clearRead(message.id, message.version);
         } else if (message.kind === "room") {
+          if (customer) schedule.current();
           if (message.room) upsert(message.room);
           else {
             generation.current++;
@@ -120,19 +178,21 @@ export function TeamProvider({ children }: { children: ReactNode }) {
       source.onerror = () => {
         source.close();
         setConnected(false);
-        if (!fallback) {
-          refresh();
-          fallback = window.setInterval(() => { if (!document.hidden) refresh(); }, 12000);
-        }
+        beginFallback();
         retry = window.setTimeout(connect, delay);
         delay = Math.min(30000, delay * 2);
       };
     }
     connect();
-    return () => { source.close(); window.clearTimeout(retry); window.clearInterval(fallback); };
-  }, [refresh, upsert, clearRead]);
+    return () => {
+      source.close();
+      window.clearTimeout(initialTimeout);
+      window.clearTimeout(retry);
+      window.clearInterval(fallback);
+    };
+  }, [refresh, upsert, clearRead, customer]);
 
-  return <TeamContext.Provider value={{ open, setOpen, directory, loaded, error, connected, refresh, upsert, markRead }}>
+  return <TeamContext.Provider value={{ open, setOpen, directory, loaded, error, connected, refresh, upsert, markRead, customer }}>
     {children}
   </TeamContext.Provider>;
 }

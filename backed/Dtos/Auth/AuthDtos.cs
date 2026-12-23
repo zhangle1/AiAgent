@@ -15,6 +15,7 @@ public sealed class AuthStatusResponse
     [JsonPropertyName("username")] public string? Username { get; set; }
     [JsonPropertyName("alias")] public string? Alias { get; set; }
     [JsonPropertyName("is_admin")] public bool IsAdmin { get; set; }
+    [JsonPropertyName("role")] public string Role { get; set; } = "user";
     [JsonPropertyName("registration_enabled")] public bool RegistrationEnabled { get; set; }
 }
 

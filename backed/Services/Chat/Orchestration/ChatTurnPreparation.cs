@@ -11,7 +11,7 @@ internal sealed class ChatTurnPreparation(IChatSessionService sessions, IChatIma
     CanvasCollaborationMaterials? canvasMaterials = null)
 {
     internal Task ResolveAttachmentsAsync(AuthenticatedUser user, ChatCompleteRequest request, CancellationToken token) =>
-        ChatAttachmentPreparation.ResolveAsync(user, request, images, files, models, imagePolicy, token, books);
+        ChatAttachmentPreparation.ResolveAsync(user, request, images, files, models, imagePolicy, token, books, originalFiles: true);
 
     internal CanvasCollaborationMaterials.BoundMaterial? ResolveCanvasMaterials(AuthenticatedUser user, ChatCompleteRequest request) =>
         request.RecoverOnly ? null : canvasMaterials?.ResolveForExecution(user, request);

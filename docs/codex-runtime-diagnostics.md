@@ -25,7 +25,7 @@ Select-String -Path '.\runtime\backend.out.log','.\runtime\backend.err.log' -Sim
 | `codex_model_resolution` | 管理端模型策略及推理等级校验。已批准的画布任务遇到失效的旧模型预设时使用策略默认模型，诊断记录 `canvas_default_model_fallback`。 |
 | `codex_workspace` | 服务器上的项目工作目录 |
 | `codex_session_acquire` | 当前用户会话并发控制 |
-| `codex_session_resume` / `resume_selected` | 是否从数据库选择了旧 CLI 会话 |
+| `codex_session_resume` / `resume_selected` | 是否从数据库选择了旧 CLI 会话。普通 app-server 投递的 `resume_selected` 表示已找到原生 thread 绑定，不代表恢复成功。 |
 | `codex_cli_resolve` | 定位实际 CLI；完整路径仅在服务器日志 |
 | `codex_profile_config` | 记录配置目录来源及文件是否存在，未读取或验证 TOML 内容 |
 | `codex_process_start` / `pid` / `native_error` | 子进程是否启动，以及 Windows 原生错误码 |
@@ -44,6 +44,7 @@ Select-String -Path '.\runtime\backend.out.log','.\runtime\backend.err.log' -Sim
 - `codex_profile_missing` / `codex_config_invalid` / `codex_cli_arguments`：Profile、TOML 或 CLI 参数不兼容。
 - `codex_authentication` / `codex_access_denied`：鉴权或访问权限失败。
 - `codex_resume_missing`：选中的 CLI 会话在当前机器不存在；需要结合运行账号与部署位置确认。
+- `codex_thread_busy`：原生会话仍由其他进程持有写入权。检查是否有其他后端实例持有同一会话，释放后可在原会话重试。诊断不显示原生 thread ID。
 - `codex_model_unavailable` / `codex_context_limit` / `codex_rate_limit`：模型可用性、上下文或限流。
 - `codex_network` / `codex_timeout`：网络或超时。
 - `codex_protocol_incomplete`：进程退出但没有 `turn.completed`，不能报告成功。

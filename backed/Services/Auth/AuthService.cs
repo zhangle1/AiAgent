@@ -9,7 +9,8 @@ namespace AiAgent.Backend.Services.Auth;
 public sealed record AuthenticatedUser(string Id, string Username, string Role = "user", bool CodeCommitGranted = false, string? Alias = null)
 {
     public bool IsAdministrator => string.Equals(Role, "admin", StringComparison.OrdinalIgnoreCase);
-    public bool CanCommitCode => IsAdministrator || CodeCommitGranted;
+    public bool IsCustomer => string.Equals(Role, "customer", StringComparison.OrdinalIgnoreCase);
+    public bool CanCommitCode => IsAdministrator || (!IsCustomer && CodeCommitGranted);
 }
 
 public interface IAuthService
@@ -104,7 +105,8 @@ public sealed class AuthService : IAuthService
     {
         cancellationToken.ThrowIfCancellationRequested();
         var user = _db.Queryable<AiUser>().First(x => x.Username == username.Trim());
-        if (user == null || user.IsDisabled || !VerifyPassword(password, user.PasswordSalt, user.PasswordHash))
+        if (user == null || user.IsDisabled || (purpose != null && string.Equals(user.Role, "customer", StringComparison.OrdinalIgnoreCase))
+            || !VerifyPassword(password, user.PasswordSalt, user.PasswordHash))
             return Task.FromResult<(AuthenticatedUser?, string?)>((null, null));
 
         var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));

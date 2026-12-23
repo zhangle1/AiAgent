@@ -72,7 +72,7 @@ public sealed class ProjectGitBatchRepositoryResult
 }
 
 /// <summary>Git provider adapter for registered code repositories. It resolves only database-registered repository roots.</summary>
-public sealed class CodeRepositoryGitService : ICodeRepositoryGitService
+public sealed partial class CodeRepositoryGitService : ICodeRepositoryGitService
 {
     private readonly ISqlSugarClient _db;
     private readonly IGitWorkspaceService _git;

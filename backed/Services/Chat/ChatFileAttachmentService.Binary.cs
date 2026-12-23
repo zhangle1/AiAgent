@@ -13,7 +13,7 @@ public sealed partial class ChatFileAttachmentService
     private static readonly HashSet<string> SourceExtensions = new(StringComparer.OrdinalIgnoreCase)
     { ".cs", ".js", ".jsx", ".ts", ".tsx", ".py", ".java", ".c", ".cpp", ".h", ".hpp", ".json", ".xml", ".yaml", ".yml", ".sql", ".css", ".csproj", ".sln", ".config", ".ini", ".sh", ".ps1" };
 
-    private static void ValidateArchive(string path, string extension)
+    private static void ValidateArchive(string path, string extension, bool original = false)
     {
         using var stream = File.OpenRead(path);
         Span<byte> header = stackalloc byte[8];
@@ -30,8 +30,11 @@ public sealed partial class ChatFileAttachmentService
             var entries = 0;
             foreach (var entry in archive.Entries)
             {
-                if (++entries > 1000 || entry.Size < 0 || entry.Size > MaxEntryBytes || entry.Size > MaxExpandedBytes - total)
-                    throw new InvalidOperationException("压缩包超出限制：最多 1000 项、单文件 20 MB、展开总计 100 MB。");
+                var maxItem = original ? 100L * 1024 * 1024 : MaxEntryBytes;
+                var maxTotal = original ? 512L * 1024 * 1024 : MaxExpandedBytes;
+                if (++entries > 1000 || entry.Size < 0 || entry.Size > maxItem || entry.Size > maxTotal - total ||
+                    (entry.Size > MaxEntryBytes && entry.Size / 300 > entry.CompressedSize))
+                    throw new InvalidOperationException($"压缩包超出限制。最多 1000 项，单文件 {maxItem >> 20} MiB，合计 {maxTotal >> 20} MiB，且不能包含异常高压缩比的大文件。");
                 total += entry.Size;
                 if (entry.IsEncrypted) throw new InvalidOperationException("暂不支持加密压缩包，请解密后上传。");
                 var name = (entry.Key ?? "").Replace('\\', '/');

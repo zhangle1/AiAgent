@@ -9,8 +9,10 @@ import { teamFrame, useTeam } from "./TeamProvider";
 import type { BotDetail, BotMessage, TeamEvent } from "@/lib/bot-types";
 import { MessageBubble } from "@/components/chat/KnowledgeChatHome";
 import { ChatMessageNavigation } from "@/components/chat/ChatMessageNavigation";
-import { chatSurface, nearChatBottom, submitChatOnEnter } from "@/components/chat/ChatSurface";
+import { chatSurface, nearChatBottom } from "@/components/chat/ChatSurface";
 import { useBotAttachments } from "./BotAttachments";
+import { BotDraft } from "./BotDraft";
+import { BotRunStatus } from "./BotRunStatus";
 import { BotAvatar } from "./BotAvatar";
 import { BotSettingsPanel } from "./BotSettingsPanel";
 import { BotFiles } from "./BotFiles";
@@ -24,7 +26,7 @@ export function BotWorkspace({ id, draft, setDraft, compact = false, onBack, pre
   compact?: boolean; onBack?: () => void; presence?: string;
   id: string; draft: string; setDraft: (value: string) => void;
 }) {
-  const { connected, markRead, open } = useTeam();
+  const { connected, markRead, open, customer } = useTeam();
   const visible = !compact || open;
   const params = useSearchParams();
   const router = useRouter();
@@ -35,7 +37,7 @@ export function BotWorkspace({ id, draft, setDraft, compact = false, onBack, pre
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
   const [roster, setRoster] = useState(false);
-  const source = useBotModels();
+  const source = useBotModels(!customer);
   const attempt = useRef({ body: "", key: "" });
   const input = useRef<HTMLTextAreaElement>(null);
   const history = useRef<HTMLDivElement>(null);
@@ -149,8 +151,8 @@ export function BotWorkspace({ id, draft, setDraft, compact = false, onBack, pre
     id: String(m.id), role: m.botId ? "assistant" as const : "user" as const,
     attachments: m.attachments?.images.map(img => ({ ...img, previewUrl: bots.image(id, m.id, img.id) })),
     documentAttachments: m.attachments?.files,
-    content: m.body, trace: m.trace, timestamp: Date.parse(m.createdAt),
-    model: m.model && modelLabel(m.model, m.effort, source.catalog),
+    content: m.body, trace: pending(m) && !m.run ? m.trace : undefined, timestamp: Date.parse(m.createdAt),
+    model: !m.run && m.model ? modelLabel(m.model, m.effort, source.catalog) : undefined,
     status: pending(m) ? "streaming" as const : "done" as const,
   })), [id, messages, source.catalog]);
   useLayoutEffect(() => {
@@ -224,7 +226,7 @@ export function BotWorkspace({ id, draft, setDraft, compact = false, onBack, pre
       {compact ? back : menu}{avatar}
       <div className="min-w-0 flex-1">
         <h1 className="truncate text-sm font-semibold">{room.name}</h1>
-        <p className="truncate text-xs text-slate-500">{data.project} · {room.direct ? presence ?? "联系人" : group ? data.people.length + " 人 · " + members.length + " 位 Bot" : !room.enabled ? "已暂停" : unavailable ? "电脑离线" : "只读"}</p>
+        <p className="truncate text-xs text-slate-500">{customer || room.direct ? "" : data.project + " · "}{room.direct ? presence ?? "联系人" : group ? data.people.length + " 人 · " + members.length + " 位 Bot" : !room.enabled ? "已暂停" : unavailable ? "电脑离线" : "只读"}</p>
       </div>
       {group && !room.direct && <button aria-expanded={roster} onClick={() => setRoster(!roster)} className="flex items-center gap-1 rounded-lg p-2 text-xs text-slate-600 hover:bg-slate-50"><Users size={15}/>群成员</button>}
       {group && !room.direct && room.isOwner && <button onClick={() => setEditing(true)} className="rounded-lg border px-3 py-2 text-xs text-slate-600 hover:bg-slate-50">群设置</button>}
@@ -299,10 +301,11 @@ export function BotWorkspace({ id, draft, setDraft, compact = false, onBack, pre
                     <BotAvatar template={bot?.template ?? m.botTemplate ?? "blank-v1"}/>
                     <strong className="break-all text-slate-800">{bot?.name ?? m.botName ?? "Bot"}{!bot && " · 已离群"}</strong>
                     {m.retryOf > 0 && "重试"}
-                    {pending(m) && <LoaderCircle size={13} className="animate-spin"/>}
+                    {pending(m) && !m.run && <LoaderCircle size={13} className="animate-spin"/>}
                     {m.state === "queued" && bot && !available(bot) ? "等待恢复" : m.body && status[m.state]}
                     {pending(m) && (room.isOwner || messages.some(x => x.id === m.parentId && x.mine)) && m.state !== "stopping" &&
                       <button disabled={busy} onClick={() => void act(() => bots.control(id, m.id, "stop"))} className="flex items-center gap-1 rounded-lg bg-rose-50 px-2 py-1 text-rose-700"><Square size={11}/>停止</button>}
+                    {m.run && <BotRunStatus run={m.run} trace={m.trace} active={pending(m)}/>}
                   </>}/>
               </div>;
             })}
@@ -330,13 +333,11 @@ export function BotWorkspace({ id, draft, setDraft, compact = false, onBack, pre
           {group && members.some(m => !available(m)) && <p className="mb-2 text-xs text-amber-700">暂停或离线的成员不会回复 · {members.filter(m => !available(m)).map(m => m.name).join("、")}</p>}
           <form {...attachments.events} className={compact ? "relative shrink-0 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm focus-within:border-blue-300" : chatSurface.composer} onSubmit={event => { event.preventDefault(); send(); }}>
             {attachments.tray}
-            <textarea id={compact ? "team-chat-draft" : "bot-chat-draft"} ref={input} aria-label="聊天草稿" rows={1} autoFocus readOnly={busy} maxLength={8000}
-              className="workspace-scroll block max-h-[min(25dvh,180px)] min-h-[56px] w-full resize-none bg-transparent px-1 pt-1 text-[14px] leading-6 outline-none placeholder:text-slate-400"
-              placeholder={group && !room.direct ? "@成员 或 @everyone，输入消息…" : "给 " + room.name + " 发消息…"}
-              value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={submitChatOnEnter}/>
+            <BotDraft input={input} compact={compact} busy={busy} room={room} members={members} available={available}
+              draft={draft} setDraft={setDraft}/>
             <div className={"mt-2 flex items-center gap-1 sm:gap-2" + (compact && process.env.NODE_ENV === "development" ? " sm:pr-10" : "")}>
               {attachments.button}
-              <span className="mr-auto flex min-w-0 items-center gap-1.5 px-1 text-xs text-slate-500"><Folder size={15} className="shrink-0"/><span className="truncate">{data.project}</span></span>
+              {customer || room.direct ? <span className="mr-auto"/> : <span className="mr-auto flex min-w-0 items-center gap-1.5 px-1 text-xs text-slate-500"><Folder size={15} className="shrink-0"/><span className="truncate">{data.project}</span></span>}
               {group && !room.direct && <select aria-label="选择回复 Bot" value={selected} onChange={e => setTarget(e.target.value)}
                 className="h-9 max-w-[45%] truncate rounded-lg border-0 bg-slate-50 px-2 text-xs text-slate-700">
                 <option value="">跟随群设置</option><option value="none">仅发消息</option>

@@ -31,6 +31,13 @@ public sealed class AdminAppService : IDynamicApiController
         return user == null ? new BadRequestObjectResult(new { message = error }) : new OkObjectResult(user);
     }
 
+    [HttpPut("users/{userId}/permissions")]
+    public async Task<IActionResult> UpdateUserPermissions(string userId, [FromBody] AdminUserPermissionsRequest request, CancellationToken cancellationToken)
+    {
+        var result = await _admin.UpdateUserPermissionsAsync(await RequireAdministrator(cancellationToken), userId, request, cancellationToken);
+        return result.User == null ? new BadRequestObjectResult(new { message = result.Error }) : new OkObjectResult(result.User);
+    }
+
     [HttpPut("users/{userId}/alias")]
     public async Task<IActionResult> UpdateUserAlias(string userId, [FromBody] AdminUpdateUserAliasRequest request, CancellationToken cancellationToken)
     {

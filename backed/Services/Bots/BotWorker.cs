@@ -2,7 +2,20 @@ namespace AiAgent.Backend.Services.Bots;
 
 public sealed class BotWorker(BotService bots, ILogger<BotWorker> logger) : BackgroundService
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Task.WhenAll(RunQueue(stoppingToken), TrackPresence(stoppingToken));
+
+    private async Task TrackPresence(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stoppingToken)) bots.CheckPresence();
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
+    }
+
+    private async Task RunQueue(CancellationToken stoppingToken)
     {
         await Task.Yield();
         var pending = new List<Task>();

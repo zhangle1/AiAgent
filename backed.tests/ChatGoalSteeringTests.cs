@@ -21,6 +21,7 @@ public sealed partial class ChatGoalTests
         Assert.False(start.GetProperty("params").GetProperty("ephemeral").GetBoolean());
         var resume = Assert.Single(calls, call => call.GetProperty("method").GetString() == "thread/resume");
         Assert.Equal("persistent-thread", resume.GetProperty("params").GetProperty("threadId").GetString());
+        Assert.True(resume.GetProperty("params").GetProperty("excludeTurns").GetBoolean());
         Assert.Equal(2, calls.Count(call => call.GetProperty("method").GetString() == "turn/start"));
         Assert.Single(threads);
         var changedScope = fixture.Request(); changedScope.KnowledgeScopeUri = "viking://resources/restricted/"; changedScope.ConversationContext = Context(); changedScope.TurnControl = new();
@@ -30,6 +31,71 @@ public sealed partial class ChatGoalTests
         await service.CompleteAsync(changedScope, null, default);
         Assert.Equal(2, threads.Count);
         Assert.Equal(2, fixture.Calls().Count(call => call.GetProperty("method").GetString() == "thread/start"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChangingBrowserRuntimeKeepsOriginalWriterForBoundConversation(bool prewarmed)
+    {
+        using var fixture = new Fixture("writer"); using var service = fixture.Service();
+        string? thread = null;
+        var context = new CodexConversationContext { LoadThread = _ => thread, SaveThread = (_, id) => thread = id };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        if (prewarmed)
+        {
+            var other = fixture.Request();
+            other.ClientRuntimeId = "tab-b";
+            other.SessionId = "unrelated";
+            await service.CompleteAsync(other, null, deadline.Token);
+        }
+        foreach (var runtime in new[] { "tab-a", "tab-a", "tab-b", "tab-b", "tab-a" })
+        {
+            var request = fixture.Request();
+            request.ClientRuntimeId = runtime;
+            request.ConversationContext = context;
+            request.TurnControl = new();
+            var response = await service.CompleteAsync(request, null, deadline.Token);
+            Assert.Equal("first", response.Content);
+        }
+        var calls = fixture.Calls();
+        Assert.Equal(prewarmed ? 2 : 1, calls.Count(c => c.GetProperty("method").GetString() == "initialize"));
+        Assert.Single(calls, c => c.GetProperty("method").GetString() == "thread/start" && !c.GetProperty("params").GetProperty("ephemeral").GetBoolean());
+        Assert.Equal(prewarmed ? 6 : 5, calls.Count(c => c.GetProperty("method").GetString() == "turn/start"));
+    }
+
+    [Theory]
+    [InlineData("other", "session", "full-access")]
+    [InlineData("owner", "other-session", "full-access")]
+    [InlineData("owner", "session", "read-only")]
+    public async Task WriterRoutingRequiresSameUserSessionAndBinding(string user, string session, string sandbox)
+    {
+        using var fixture = new Fixture("writer"); using var service = fixture.Service();
+        var first = fixture.Request();
+        first.ConversationContext = new() { LoadThread = _ => null, SaveThread = (_, _) => { } };
+        await service.CompleteAsync(first, null, default);
+        // Deliberately return the same native ID even for another owner or configuration.
+        var next = fixture.Request();
+        next.ClientRuntimeId = "another-tab";
+        next.RuntimeUserId = user;
+        next.SessionId = session;
+        next.CodexSandboxMode = sandbox;
+        next.ConversationContext = new() { LoadThread = _ => "persistent-thread", SaveThread = (_, _) => Assert.Fail("Unexpected rebind") };
+        var failure = await Assert.ThrowsAsync<CodexDiagnosticException>(() => service.CompleteAsync(next, null, default));
+        Assert.Equal("codex_thread_busy", failure.Code);
+        Assert.Single(fixture.Calls(), c => c.GetProperty("method").GetString() == "turn/start");
+    }
+
+    [Fact]
+    public async Task UnavailableExternalWriterIsReportedWithoutStartingOrRebinding()
+    {
+        using var fixture = new Fixture("external-writer"); using var service = fixture.Service();
+        var request = fixture.Request();
+        request.ConversationContext = new() { LoadThread = _ => "persistent-thread", SaveThread = (_, _) => Assert.Fail("Binding must not change") };
+        var failure = await Assert.ThrowsAsync<CodexDiagnosticException>(() => service.CompleteAsync(request, null, default));
+        Assert.Equal("codex_thread_busy", failure.Code);
+        Assert.DoesNotContain("persistent-thread", failure.Message);
+        Assert.DoesNotContain(fixture.Calls(), c => c.GetProperty("method").GetString() is "thread/start" or "turn/start");
     }
 
     [Theory]

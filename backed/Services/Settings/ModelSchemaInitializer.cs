@@ -1,4 +1,5 @@
 using AiAgent.Backend.Entities.CodeRepository;
+using AiAgent.Backend.Entities.Admin;
 using AiAgent.Backend.Entities.Auth;
 using AiAgent.Backend.Entities.Chat;
 using AiAgent.Backend.Entities.Git;
@@ -106,11 +107,13 @@ public sealed class ModelSchemaInitializer : IModelSchemaInitializer
             typeof(AiUserCodeProject),
             typeof(AiUserSession),
             typeof(AiChatSession),
+            typeof(AiChatSessionShare),
             typeof(AiChatMessage),
             typeof(AiChatDebugTrace),
             typeof(AiChatCommand),
             typeof(AiChatCommandEvent),
             typeof(AiChatDelivery),
+            typeof(AiAdminHealthDay),
             typeof(AiAgentRun),
             typeof(AiAgentRunEvent),
             typeof(AiAgentToolClaim),

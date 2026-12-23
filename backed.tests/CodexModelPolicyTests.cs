@@ -46,7 +46,7 @@ public sealed class CodexModelPolicyTests
         Assert.Equal(1, db.Queryable<AiSettingSnapshot>().Count());
     }
 
-    private static SqlSugarScope Database(int version)
+    private static SqlSugarScope Database(int version, bool allowChatOverride = true)
     {
         var db = new SqlSugarScope(new ConnectionConfig
         {
@@ -64,8 +64,10 @@ public sealed class CodexModelPolicyTests
                 BuiltinModelsVersion = version,
                 AllowedModelIds = new[] { "gpt-5.6-terra" },
                 DefaultModelId = "gpt-5.6-terra",
+                AllowChatModelOverride = allowChatOverride,
                 AllowedReasoningEfforts = new[] { "none", "low", "medium", "max" },
-                DefaultReasoningEffort = "none"
+                DefaultReasoningEffort = "none",
+                AllowChatReasoningEffortOverride = allowChatOverride
             })
         }).ExecuteCommand();
         return db;
@@ -76,7 +78,7 @@ public sealed class CodexModelPolicyTests
     {
         using var db = Database(3);
         var policy = new CodexModelPolicyService(db).GetPolicy();
-        Assert.Equal(new[] { "gpt-5.6-terra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra" }, policy.AllowedModelIds);
+        Assert.Equal(new[] { "gpt-5.6-terra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra" }, policy.AllowedModelIds);
         Assert.Equal("gpt-5.6-terra", policy.DefaultModelId);
     }
 
@@ -94,7 +96,7 @@ public sealed class CodexModelPolicyTests
     {
         using var db = Database(4);
         var policy = new CodexModelPolicyService(db).GetPolicy();
-        Assert.Equal(new[] { "gpt-5.6-terra", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra" }, policy.AllowedModelIds);
+        Assert.Equal(new[] { "gpt-5.6-terra", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra" }, policy.AllowedModelIds);
         Assert.Equal("gpt-5.6-terra", policy.DefaultModelId);
     }
 
@@ -140,20 +142,36 @@ public sealed class CodexModelPolicyTests
     {
         using var db = Database(5);
         var policy = new CodexModelPolicyService(db).GetPolicy();
-        Assert.Equal(new[] { "gpt-5.6-terra", "gpt-6.2-sol", "gpt-6.2-astra" }, policy.AllowedModelIds);
+        Assert.Equal(new[] { "gpt-5.6-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra" }, policy.AllowedModelIds);
         Assert.Equal("gpt-5.6-terra", policy.DefaultModelId);
         Assert.Equal("none", policy.DefaultReasoningEffort);
     }
 
-    [Theory]
-    [InlineData("gpt-6.2-sol", "GPT-6.2 Sol")]
-    [InlineData("gpt-6.2-astra", "GPT-6.2 Astra")]
-    public void Models62UseNativeAppServerAndCompatibleEfforts(string modelId, string displayName)
+    [Fact]
+    public void UpgradeFromVersion6AddsAstra63AndPreservesPolicy()
     {
-        using var db = Database(5);
+        using var db = Database(6, allowChatOverride: false);
+        var service = new CodexModelPolicyService(db);
+        var policy = service.GetPolicy();
+        Assert.Equal(new[] { "gpt-5.6-terra", "gpt-6.3-astra" }, policy.AllowedModelIds);
+        Assert.Equal("gpt-5.6-terra", policy.DefaultModelId);
+        Assert.Equal("none", policy.DefaultReasoningEffort);
+        Assert.False(policy.AllowChatModelOverride);
+        Assert.False(policy.AllowChatReasoningEffortOverride);
+        Assert.Throws<InvalidOperationException>(() => service.ResolveModel("gpt-6.3-astra", null));
+    }
+
+    [Theory]
+    [InlineData(5, "gpt-6.2-sol", "GPT-6.2 Sol")]
+    [InlineData(5, "gpt-6.2-astra", "GPT-6.2 Astra")]
+    [InlineData(6, "gpt-6.3-astra", "GPT-6.3 Astra")]
+    public void ModelsUseNativeAppServerAndCompatibleEfforts(int previousVersion, string modelId, string displayName)
+    {
+        using var db = Database(previousVersion);
         var service = new CodexModelPolicyService(db);
         var option = Assert.Single(service.GetPolicy().Models, item => item.Id == modelId);
         Assert.Equal(displayName, option.Name);
+        Assert.Equal(modelId, option.ModelId);
         Assert.Equal(new[] { "low", "medium", "high", "xhigh", "max" }, option.ReasoningEfforts);
         Assert.Equal("native", option.ImageInput);
 
@@ -165,10 +183,12 @@ public sealed class CodexModelPolicyTests
         Assert.Throws<InvalidOperationException>(() => service.ResolveModel(modelId, "none"));
     }
 
-    [Fact]
-    public void SavingUpgradedPolicyKeeps62ModelsDisabledAfterReload()
+    [Theory]
+    [InlineData(5)]
+    [InlineData(6)]
+    public void SavingUpgradedPolicyKeepsModelsDisabledAfterReload(int previousVersion)
     {
-        using var db = Database(5);
+        using var db = Database(previousVersion);
         var service = new CodexModelPolicyService(db);
         service.UpdatePolicy(new AuthenticatedUser("admin", "admin", "admin"), new CodexModelPolicyUpdateRequest
         {
@@ -182,6 +202,7 @@ public sealed class CodexModelPolicyTests
         Assert.False(policy.AllowChatModelOverride);
         Assert.Throws<InvalidOperationException>(() => reloaded.ResolveModel("gpt-6.2-sol", null));
         Assert.Throws<InvalidOperationException>(() => reloaded.ResolveModel("gpt-6.2-astra", null));
+        Assert.Throws<InvalidOperationException>(() => reloaded.ResolveModel("gpt-6.3-astra", null));
     }
 
     [Fact]

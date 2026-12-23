@@ -301,6 +301,130 @@ public sealed class ChatFileAttachmentServiceTests
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
 
+    [Fact]
+    public async Task FailedTextConverterCanUseOriginalButCannotBypassOwnershipOrCancellation()
+    {
+        var root = Directory.CreateTempSubdirectory("original-fallback-");
+        try
+        {
+            var service = CreateService(root.FullName);
+            var user = new AuthenticatedUser("original-owner", "fixture");
+            using var buffer = new MemoryStream("%PDF-1.7\nconverter unavailable"u8.ToArray());
+            var file = await service.SaveAsync(user, new FormFile(buffer, 0, buffer.Length, "file", "sample.pdf"), default);
+            var preparation = new AiAgent.Backend.Services.Chat.Orchestration.ChatTurnPreparation(
+                null!, null!, service, null!, null!, null!, null!, null!);
+            var request = new AiAgent.Backend.Dtos.Chat.ChatCompleteRequest { Agent = "codex", DocumentAttachmentIds = [file.Id] };
+            await Assert.ThrowsAsync<InvalidOperationException>(() => preparation.ResolveAttachmentsAsync(
+                new AuthenticatedUser("other", "other"), request, default));
+            Assert.Empty(request.OriginalDocumentIds);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => preparation.ResolveAttachmentsAsync(user, request, new CancellationToken(true)));
+            Assert.Empty(request.OriginalDocumentIds);
+            await preparation.ResolveAttachmentsAsync(user, request, default);
+            Assert.Equal(file.Id, Assert.Single(request.OriginalDocumentIds));
+            Assert.Empty(request.ServerAttachmentContext);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task LargeOriginalsAndUnreadableWorkbookSurviveDeliveryWithoutTextConversion()
+    {
+        var root = Directory.CreateTempSubdirectory("original-files-").FullName;
+        try
+        {
+            using var db = new SqlSugar.SqlSugarScope(new SqlSugar.ConnectionConfig {
+                DbType = SqlSugar.DbType.Sqlite, ConnectionString = $"Data Source={Path.Combine(root, "isolated.db")};Pooling=False",
+                IsAutoCloseConnection = true, InitKeyType = SqlSugar.InitKeyType.Attribute,
+                ConfigureExternalServices = new() { EntityService = (_, column) => {
+                    if (column.DataType == "nvarchar(max)") column.DataType = "text";
+                    if (column.IsIdentity) column.DataType = "INTEGER";
+                } }
+            });
+            db.CodeFirst.InitTables(typeof(AiAgent.Backend.Entities.Chat.AiChatSession), typeof(AiAgent.Backend.Entities.Chat.AiChatMessage));
+            var user = new AuthenticatedUser("owner", "fixture");
+            var files = CreateService(root);
+            var sessions = new ChatSessionService(db, null!, files, null!,
+                System.Reflection.DispatchProxy.Create<AiAgent.Backend.Services.Memory.IMemoryService, ChatSkillTests.EmptySkillCollaborator>(),
+                null!, NullLogger<ChatSessionService>.Instance);
+            var preparation = new AiAgent.Backend.Services.Chat.Orchestration.ChatTurnPreparation(
+                sessions, null!, files, null!, null!, null!, null!, null!);
+            var request = new AiAgent.Backend.Dtos.Chat.ChatCompleteRequest { Agent = "codex",
+                Message = "仅使用本轮原件，读取有效工作簿中库存表的物料与数量，以及 ZIP 中 note.txt 的校验代号。说明另一工作簿可否读取。只回复结果，不显示路径。" };
+            foreach (var name in new[] { "库存.xlsx", "资料.zip", "不可解析.xlsx" })
+            {
+                using var stream = new MemoryStream();
+                if (name == "库存.xlsx") stream.Write(await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "chat-modern.xlsx")));
+                using (var zip = new System.IO.Compression.ZipArchive(stream, stream.Length > 0 ? System.IO.Compression.ZipArchiveMode.Update : System.IO.Compression.ZipArchiveMode.Create, true))
+                {
+                    if (name == "不可解析.xlsx")
+                    {
+                        zip.CreateEntry("[Content_Types].xml");
+                        using var entry = zip.CreateEntry("xl/workbook.xml").Open();
+                        entry.Write("invalid xml"u8);
+                    }
+                    else
+                    {
+                        using (var entry = zip.CreateEntry("note.txt").Open()) entry.Write("check=JADE-916"u8);
+                        using var padding = zip.CreateEntry("padding.dat", System.IO.Compression.CompressionLevel.NoCompression).Open();
+                        padding.Write(new byte[21 * 1024 * 1024]);
+                    }
+                }
+                stream.Position = 0;
+                var attachment = await files.SaveAsync(user, new FormFile(stream, 0, stream.Length, "file", name), default);
+                request.DocumentAttachmentIds.Add(attachment.Id);
+            }
+            await preparation.ResolveAttachmentsAsync(user, request, default);
+            Assert.Empty(request.ServerAttachmentContext);
+            Assert.Empty(request.OriginalDocumentContext);
+            var originals = await files.ResolveLocalAttachmentsAsync(user, null, request.DocumentAttachmentIds, default);
+            await sessions.RecordUserMessageAsync(user, request, default);
+            var history = db.Queryable<AiAgent.Backend.Entities.Chat.AiChatMessage>().Single();
+            Assert.Equal(request.Message, history.Content);
+            Assert.DoesNotContain("path", history.MetadataJson!, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("original", history.MetadataJson!);
+            Assert.DoesNotContain("uploaded_originals", System.Text.Json.JsonSerializer.Serialize(request));
+            var restored = CreateService(root);
+            var persisted = await restored.ResolveLocalAttachmentsAsync(user, request.SessionId, request.DocumentAttachmentIds, default);
+            Assert.All(originals, f => Assert.False(File.Exists(f.LocalPath)));
+            Assert.All(persisted, f => Assert.True(File.Exists(f.LocalPath)));
+            Assert.All(persisted, f => Assert.Contains(System.Text.Json.JsonSerializer.Serialize(f.LocalPath), request.OriginalDocumentContext));
+            Assert.Equal(request.OriginalDocumentContext, ChatOriginalFiles.Prompt(persisted));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => restored.ResolveLocalAttachmentsAsync(
+                new AuthenticatedUser("other", "other"), request.SessionId, request.DocumentAttachmentIds, default));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => restored.ResolveLocalAttachmentsAsync(user, "other-session", request.DocumentAttachmentIds, default));
+            var page = await ChatWorkbookPreview.ReadAsync(persisted[0].LocalPath, 0, 0, 0, default);
+            Assert.Contains("12", System.Text.Json.JsonSerializer.Serialize(page));
+            await Assert.ThrowsAnyAsync<Exception>(() => ChatWorkbookPreview.ReadAsync(persisted[2].LocalPath, 0, 0, 0, default));
+            var method = typeof(CodexChatService).GetMethod("BuildPromptText", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            var prompt = (string)method.Invoke(null, [request])!;
+            Assert.Contains(request.OriginalDocumentContext, prompt);
+            Assert.DoesNotContain("JADE-916", prompt);
+            if (Environment.GetEnvironmentVariable("AIAGENT_TEST_CHAT_ORIGINAL_CLI") == "1")
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(4));
+                using var codex = new CodexChatService(db, new ConfigurationBuilder().Build(), new LocalTestPolicy(), null!);
+                request.RuntimeUserId = user.Id;
+                request.ClientRuntimeId = "chat-originals-test";
+                request.MaintenanceWorkspacePath = Directory.CreateDirectory(Path.Combine(root, "workspace")).FullName;
+                request.CodexSandboxMode = "read-only";
+                var response = await codex.CompleteAsync(request, null, deadline.Token);
+                Assert.Contains("JADE-916", response.Answer);
+                Assert.Contains("测试零件", response.Answer);
+                Assert.Contains("12", response.Answer);
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private sealed class LocalTestPolicy : ICodexModelPolicyService
+    {
+        public CodexResolvedModel ResolveModel(string? id, string? effort) =>
+            new(new("fixture-native", "Fixture", "", null, null, false, true), null);
+        public AiAgent.Backend.Dtos.Chat.CodexModelPolicyDto GetPolicy() => throw new NotSupportedException();
+        public AiAgent.Backend.Dtos.Chat.CodexModelPolicyDto UpdatePolicy(AuthenticatedUser user,
+            AiAgent.Backend.Dtos.Chat.CodexModelPolicyUpdateRequest request) => throw new NotSupportedException();
+    }
+
     private static ChatFileAttachmentService CreateService(string root, int limit = 40000)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>

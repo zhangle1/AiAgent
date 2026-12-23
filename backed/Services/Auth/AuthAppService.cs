@@ -24,7 +24,9 @@ public sealed class AuthAppService : IDynamicApiController
         var request = new WebRequestAuthentication(_httpContextAccessor.HttpContext!, cancellationToken);
         var user = await request.LookupAsync(_authService.TryGetCurrentUserAsync);
         if (request.Disconnected) return new StatusCodeResult(StatusCodes.Status499ClientClosedRequest);
-        return new AuthStatusResponse { Authenticated = user != null, UserId = user?.Id, Username = user?.Username, Alias = user?.Alias, IsAdmin = user?.IsAdministrator == true, RegistrationEnabled = false };
+        return new AuthStatusResponse { Authenticated = user != null, UserId = user?.Id, Username = user?.Username, Alias = user?.Alias,
+            Role = user?.IsCustomer == true ? "customer" : user?.IsAdministrator == true ? "admin" : "user",
+            IsAdmin = user?.IsAdministrator == true, RegistrationEnabled = false };
     }
 
     [HttpPost("register")]

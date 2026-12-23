@@ -1,0 +1,161 @@
+.performance-monitor .workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(305px, 29%);
+  gap: 18px;
+  align-items: start;
+}
+.performance-monitor .filters {
+  padding: 0 21px 19px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.performance-monitor .filters label,
+.performance-monitor .upload-dialog label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  font-size: 13px;
+  color: #505f75;
+}
+.performance-monitor .filters input,
+.performance-monitor .filters select,
+.performance-monitor .entry {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid #dae2ee;
+  font-size: 13px;
+  background: white;
+  color: #263449;
+}
+.performance-monitor .copilot pre,
+.performance-monitor .upload-dialog pre {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.performance-monitor .copilot .panel-head {
+  padding: 16px 19px;
+}
+.performance-monitor .copilot summary {
+  font-size: 13px;
+}
+.performance-monitor .copilot summary:hover {
+  color: #345eca;
+}
+.performance-monitor .copilot textarea {
+  resize: vertical;
+  line-height: 1.75;
+}
+.performance-monitor .copilot .button {
+  font-size: 12px;
+  padding: 0 10px;
+  gap: 6px;
+}
+.performance-monitor .evidence-tabs {
+  display: flex;
+  gap: 25px;
+  border-bottom: 1px solid var(--line);
+  padding: 0 21px;
+  overflow-x: auto;
+}
+.performance-monitor .evidence-tabs button {
+  height: 52px;
+  font-size: 13px;
+  color: #536079;
+  border-bottom: 2px solid transparent;
+  gap: 6px;
+}
+.performance-monitor .evidence-tabs span {
+  border-radius: 5px;
+  padding: 1px 6px;
+  font-size: 11px;
+  background: #f0f4fa;
+}
+.performance-monitor .evidence-tabs .active {
+  border-color: var(--blue);
+  color: var(--blue);
+  font-weight: 600;
+}
+.performance-monitor .workbench td {
+  max-width: 360px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.performance-monitor .workbench tbody tr:hover {
+  background: #f5f8fe;
+}
+.performance-monitor .workbench th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.performance-monitor .workbench .scroller {
+  max-height: 550px;
+}
+.performance-monitor .upload-dialog {
+  width: min(480px, 95vw);
+  max-height: 92dvh;
+  overflow-y: auto;
+  margin: auto;
+}
+.performance-monitor .upload-dialog::backdrop {
+  background: #13254060;
+}
+.performance-monitor .upload-dialog .dropzone {
+  position: relative;
+  align-items: center;
+  text-align: center;
+  border-radius: 10px;
+  background: #f6f9ff;
+  color: var(--blue);
+  border: 1px dashed #acc6ff;
+  padding: 28px 10px;
+  overflow-wrap: anywhere;
+}
+.performance-monitor .dropzone input {
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+  width: 100%;
+  opacity: 0;
+}
+.performance-monitor .dropzone:focus-within {
+  outline: 2px solid var(--blue);
+}
+@media (max-width: 1120px) {
+  .performance-monitor .workbench {
+    grid-template-columns: 1fr;
+  }
+  .performance-monitor .filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  .performance-monitor .filters {
+    grid-template-columns: 1fr;
+    padding: 0 15px 16px;
+  }
+  .performance-monitor .evidence-tabs {
+    gap: 14px;
+    padding: 0 12px;
+  }
+  .performance-monitor .evidence-tabs button {
+    font-size: 12px;
+  }
+  .performance-monitor .header-right .link {
+    font-size: 12px;
+    gap: 4px;
+  }
+  .performance-monitor .header-right {
+    gap: 6px;
+  }
+  .performance-monitor header {
+    gap: 7px;
+  }
+}

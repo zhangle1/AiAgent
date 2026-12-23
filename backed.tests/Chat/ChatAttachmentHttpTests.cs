@@ -101,6 +101,22 @@ public sealed class ChatAttachmentHttpTests
             using var invalidDrawing = await UploadAsync(http, "drawings", "not-png.png", "image/png", [0xff, 0xd8, 0xff]);
             Assert.Equal(HttpStatusCode.BadRequest, invalidDrawing.StatusCode);
 
+            var workbook = await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "chat-modern.xlsx"));
+            using var spreadsheet = await UploadAsync(http, "files", "库存.xlsx", "application/octet-stream", workbook);
+            spreadsheet.EnsureSuccessStatusCode();
+            using var book = JsonDocument.Parse(await spreadsheet.Content.ReadAsStringAsync());
+            var preview = "/api/v1/chat/attachments/files/" + book.RootElement.GetProperty("id").GetString() + "/workbook";
+            using var first = JsonDocument.Parse(await http.GetStringAsync(preview));
+            Assert.Equal("库存", first.RootElement.GetProperty("sheets")[0].GetString());
+            Assert.Equal("说明", first.RootElement.GetProperty("sheets")[1].GetString());
+            Assert.Equal("", first.RootElement.GetProperty("rows")[0][1].GetString());
+            Assert.Equal("12", first.RootElement.GetProperty("rows")[1][2].GetString());
+            using var second = JsonDocument.Parse(await http.GetStringAsync(preview + "?sheet=1"));
+            Assert.Contains("中文正常", second.RootElement.GetProperty("rows").ToString());
+            using var window = JsonDocument.Parse(await http.GetStringAsync(preview + "?row=1&column=2"));
+            Assert.Equal("12", window.RootElement.GetProperty("rows")[0][0].GetString());
+            Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync(preview + "?row=-1")).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync("/api/v1/chat/attachments/files/missing/workbook")).StatusCode);
             using var invalidText = await UploadAsync(http, "files", "invalid.txt", "text/plain", [0xff, 0xff, 0xff]);
             Assert.Equal(HttpStatusCode.BadRequest, invalidText.StatusCode);
             using var invalidTextBody = JsonDocument.Parse(await invalidText.Content.ReadAsStringAsync());
@@ -121,6 +137,18 @@ public sealed class ChatAttachmentHttpTests
                     using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
                     Assert.Contains("empty", body.RootElement.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
                 }
+            }
+            // Optional headless chat UI verification against the same isolated authenticated API.
+            if (Environment.GetEnvironmentVariable("AIAGENT_TEST_CHAT_WORKBOOK_BROWSER") == "1")
+            {
+                static string Source([System.Runtime.CompilerServices.CallerFilePath] string source = "") => source;
+                var test = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Source())!, "..", "..", "front", "tests", "chat-originals.browser.mjs"));
+                var start = new System.Diagnostics.ProcessStartInfo("node") { UseShellExecute = false, CreateNoWindow = true };
+                start.ArgumentList.Add(test);
+                start.Environment["CHAT_TEST_FILE_SERVER"] = http.BaseAddress!.ToString();
+                using var process = System.Diagnostics.Process.Start(start)!;
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(4));
+                Assert.Equal(0, process.ExitCode);
             }
             await app.StopAsync();
         }

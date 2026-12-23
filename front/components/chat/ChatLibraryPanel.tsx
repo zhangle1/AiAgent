@@ -2,14 +2,15 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, FileText, FolderOpen, Link2, Loader2, RefreshCw, Search, X, ZoomIn, ZoomOut } from "lucide-react";
-import { getMyChatUploads, myChatUploadContentUrl } from "@/lib/chat-api";
+import { isChatWorkbook, type ChatWorkbook, getMyChatUploads, myChatUploadContentUrl } from "@/lib/chat-api";
 import { getProjectMarkdownDocuments } from "@/lib/code-repository-api";
 import type { CodeProjectMarkdownDocument } from "@/lib/code-repository-types";
 import { buildChatLibrary } from "@/lib/chat-library";
 import { readChatLibraryFile, saveChatLibraryFile } from "@/lib/chat-library-api";
 import type { ChatLibraryItem } from "@/lib/chat-library-types";
 
-export function ChatLibraryPanel({ projectId, refreshToken, onInsert, onAttach, onPreview }: {
+export function ChatLibraryPanel({ projectId, refreshToken, onInsert, onAttach, onWorkbook, onPreview }: {
+  onWorkbook?: (file: ChatWorkbook) => void;
   projectId: number | null;
   refreshToken?: number;
   onInsert?: (document: CodeProjectMarkdownDocument) => void;
@@ -102,6 +103,7 @@ export function ChatLibraryPanel({ projectId, refreshToken, onInsert, onAttach, 
         {item.upload?.kind === "image" && <button type="button" aria-label={`放大查看：${item.name}`} title="双击放大；也可按 Enter 打开" onDoubleClick={() => setPreview(item)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setPreview(item); } }} className="mb-3 block w-full cursor-zoom-in rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500"><img src={myChatUploadContentUrl(item.upload.id)} alt={item.name} loading="lazy" className="h-32 w-full rounded-lg bg-slate-100 object-contain"/></button>}
         <h3 title={item.name} className="break-words text-xs font-semibold leading-5 text-slate-800">{item.name}</h3><p title={item.location} className="mt-1 truncate text-[10px] text-slate-400">{item.location}</p><p className="mt-2 text-[10px] text-slate-400">{item.updatedAt ? new Date(item.updatedAt).toLocaleString() : "更新时间未知"}</p>
         <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-200/70 pt-3">
+          {item.upload && onWorkbook && isChatWorkbook(item.name) && <button type="button" onClick={() => onWorkbook(item.upload!)} className="text-xs text-emerald-700 hover:underline">预览表格</button>}
           {item.document && <button type="button" onClick={() => onPreview(item.document!)} className="text-xs text-slate-500 hover:text-blue-700">预览</button>}
           <button type="button" disabled={busy !== null} onClick={() => void act(item, "download")} className="inline-flex items-center gap-1 text-xs text-slate-600 hover:text-blue-700 disabled:opacity-40"><Download size={12}/>下载</button>
           <button type="button" disabled={busy !== null || (item.document ? !onInsert : !onAttach)} onClick={() => void act(item, "attach")} className="ml-auto inline-flex items-center gap-1 text-xs font-medium text-blue-600 disabled:opacity-40">{busy === item.id ? <Loader2 size={12} className="animate-spin"/> : <Link2 size={12}/>}关联到聊天</button>

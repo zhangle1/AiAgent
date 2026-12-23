@@ -2,8 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, Edit3, FolderKey, KeyRound, Loader2, Plus, Power, Search, ShieldCheck, Upload, UserPlus, Users, X } from "lucide-react";
-import { adminUserImportTemplateUrl, createAdminUser, getAdminUsers, importAdminUsers, resetAdminUserPassword, updateAdminUserAlias, updateAdminUserCodeCommitPermission, updateAdminUserProjects, updateAdminUserStatus, type AdminUser } from "@/lib/admin-api";
-import { getAuthStatus } from "@/lib/auth-api";
+import { adminUserImportTemplateUrl, createAdminUser, getAdminUsers, importAdminUsers, resetAdminUserPassword, updateAdminUserPermissions, updateAdminUserStatus, type AdminUser } from "@/lib/admin-api";
+import { getAuthStatus, type AccountRole } from "@/lib/auth-api";
 import { getCodeProjects } from "@/lib/code-repository-api";
 import type { CodeProject } from "@/lib/code-repository-types";
 import { SettingsPageHeader } from "@/components/settings/layout/SettingsShell";
@@ -42,6 +42,7 @@ function ProjectPickerWithFilter({ projects, value, onChange }: { projects: Code
 }
 
 export function AdminUserManagementTable() {
+  const [self, setSelf] = useState("");
   const [allowed, setAllowed] = useState<boolean | null>(null);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [projects, setProjects] = useState<CodeProject[]>([]);
@@ -65,7 +66,7 @@ export function AdminUserManagementTable() {
     }
   };
 
-  useEffect(() => { void getAuthStatus().then((status) => setAllowed(status.is_admin === true)).catch(() => setAllowed(false)); }, []);
+  useEffect(() => { void getAuthStatus().then(status => { setSelf(status.user_id ?? ""); setAllowed(status.is_admin === true); }).catch(() => setAllowed(false)); }, []);
   useEffect(() => { if (allowed) void load(); }, [allowed]);
 
   const filteredUsers = useMemo(() => {
@@ -89,7 +90,7 @@ export function AdminUserManagementTable() {
   };
 
   return <section>
-    <SettingsPageHeader title="用户管理" description="公开注册已关闭。使用别名便于识别成员；普通用户只能在聊天中选择被授予的项目。" action={null} />
+    <SettingsPageHeader title="用户管理" description="管理账号角色与项目权限。新建账号默认为普通用户，客户仅可使用团队聊天。" action={null} />
     {notice && <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-blue-700"><span>{notice}</span><button type="button" onClick={() => setNotice("")} aria-label="关闭提示"><X size={16} /></button></div>}
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
@@ -97,42 +98,78 @@ export function AdminUserManagementTable() {
         <div className="flex flex-wrap gap-2"><a href={adminUserImportTemplateUrl} className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-50"><Download size={16} />下载导入模板</a><input ref={fileInputRef} type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="hidden" onChange={(event) => void importFile(event.target.files?.[0])} /><button type="button" onClick={() => fileInputRef.current?.click()} disabled={importing} className="inline-flex h-10 items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 text-sm font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-60">{importing ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}{importing ? "导入中" : "Excel 导入"}</button><button type="button" onClick={() => setDialog({ kind: "create" })} className="inline-flex h-10 items-center gap-2 rounded-lg bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700"><Plus size={16} />新增用户</button></div>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4"><label className="relative block w-full max-w-md"><Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索账号或用户别名" className="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-3 text-sm outline-none focus:border-blue-400 focus:bg-white focus:ring-2 focus:ring-blue-50" /></label><span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-500">{filteredUsers.length} / {users.length} 位</span></div>
-      <div className="overflow-x-auto"><table className="min-w-[980px] w-full text-left text-sm"><thead className="border-y border-slate-100 bg-slate-50/70 text-xs font-medium text-slate-500"><tr><th className="px-5 py-3">用户</th><th className="px-4 py-3">账号</th><th className="px-4 py-3">角色</th><th className="px-4 py-3">状态</th><th className="px-4 py-3">可选项目</th><th className="px-4 py-3">创建时间</th><th className="px-5 py-3 text-right">操作</th></tr></thead><tbody className="divide-y divide-slate-100">{filteredUsers.length === 0 ? <tr><td colSpan={7} className="px-5 py-16 text-center text-sm text-slate-400">没有匹配的用户</td></tr> : filteredUsers.map((user) => <tr key={user.id} className={`transition hover:bg-slate-50 ${user.is_disabled ? "bg-slate-50/70" : ""}`}><td className="px-5 py-3.5"><div className="flex items-center gap-3"><span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${user.role === "admin" ? "bg-violet-100 text-violet-700" : "bg-blue-50 text-blue-700"}`}>{(user.alias || user.username).slice(0, 1).toLocaleUpperCase()}</span><span className="min-w-0"><span className="block max-w-48 truncate font-medium text-slate-800">{user.alias || "未设置别名"}</span><span className="mt-0.5 block text-xs text-slate-400">{user.alias ? "用户别名" : "可在编辑中设置"}</span></span></div></td><td className="px-4 py-3.5 font-mono text-[13px] text-slate-700">{user.username}</td><td className="px-4 py-3.5"><span className={`rounded-full px-2.5 py-1 text-xs ${user.role === "admin" ? "bg-violet-50 text-violet-700" : "bg-slate-100 text-slate-600"}`}>{user.role === "admin" ? "管理员" : "普通用户"}</span></td><td className="px-4 py-3.5"><span className={`rounded-full px-2.5 py-1 text-xs ${user.is_disabled ? "bg-slate-200 text-slate-600" : "bg-emerald-50 text-emerald-700"}`}>{user.is_disabled ? "已停用" : "正常"}</span></td><td className="px-4 py-3.5 text-slate-600">{user.role === "admin" ? "全部项目" : `${user.project_ids.length} 个项目`}</td><td className="px-4 py-3.5 text-xs text-slate-500">{new Date(user.created_at).toLocaleDateString()}</td><td className="px-5 py-3.5"><div className="flex justify-end gap-2"><button type="button" onClick={() => setDialog({ kind: "edit", user })} className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"><Edit3 size={14} />编辑</button><button type="button" onClick={() => setDialog({ kind: "reset", user })} className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:border-amber-200 hover:bg-amber-50 hover:text-amber-700"><KeyRound size={14} />重置密码</button><button type="button" onClick={() => { if (window.confirm(`确定要${user.is_disabled ? "启用" : "停用"}账号 ${user.username} 吗？`)) void updateAdminUserStatus(user.id, !user.is_disabled).then(() => { setUsers((items) => items.map((item) => item.id === user.id ? { ...item, is_disabled: !item.is_disabled } : item)); setNotice(`账号 ${user.username} 已${user.is_disabled ? "启用" : "停用"}。`); }).catch((error) => setNotice(error instanceof Error ? error.message : "更新账号状态失败。")); }} className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium ${user.is_disabled ? "border-emerald-200 text-emerald-700 hover:bg-emerald-50" : "border-slate-200 text-slate-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700"}`}><Power size={14} />{user.is_disabled ? "启用" : "停用"}</button></div></td></tr>)}</tbody></table></div>
+      <div className="overflow-x-auto"><table className="min-w-[980px] w-full text-left text-sm"><thead className="border-y border-slate-100 bg-slate-50/70 text-xs font-medium text-slate-500"><tr><th className="px-5 py-3">用户</th><th className="px-4 py-3">账号</th><th className="px-4 py-3">角色</th><th className="px-4 py-3">状态</th><th className="px-4 py-3">可选项目</th><th className="px-4 py-3">创建时间</th><th className="px-5 py-3 text-right">操作</th></tr></thead><tbody className="divide-y divide-slate-100">{filteredUsers.length === 0 ? <tr><td colSpan={7} className="px-5 py-16 text-center text-sm text-slate-400">没有匹配的用户</td></tr> : filteredUsers.map((user) => <tr key={user.id} className={`transition hover:bg-slate-50 ${user.is_disabled ? "bg-slate-50/70" : ""}`}><td className="px-5 py-3.5"><div className="flex items-center gap-3"><span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${user.role === "admin" ? "bg-violet-100 text-violet-700" : "bg-blue-50 text-blue-700"}`}>{(user.alias || user.username).slice(0, 1).toLocaleUpperCase()}</span><span className="min-w-0"><span className="block max-w-48 truncate font-medium text-slate-800">{user.alias || "未设置别名"}</span><span className="mt-0.5 block text-xs text-slate-400">{user.alias ? "用户别名" : "可在编辑中设置"}</span></span></div></td><td className="px-4 py-3.5 font-mono text-[13px] text-slate-700">{user.username}</td><td className="px-4 py-3.5"><span className={`rounded-full px-2.5 py-1 text-xs ${user.role === "admin" ? "bg-violet-50 text-violet-700" : user.role === "customer" ? "bg-amber-50 text-amber-800" : "bg-slate-100 text-slate-600"}`}>{user.role === "admin" ? "管理员" : user.role === "customer" ? "客户" : "普通用户"}</span></td><td className="px-4 py-3.5"><span className={`rounded-full px-2.5 py-1 text-xs ${user.is_disabled ? "bg-slate-200 text-slate-600" : "bg-emerald-50 text-emerald-700"}`}>{user.is_disabled ? "已停用" : "正常"}</span></td><td className="px-4 py-3.5 text-slate-600">{user.role === "admin" ? "全部项目" : user.role === "customer" ? "仅聊天" : `${user.project_ids.length} 个项目`}</td><td className="px-4 py-3.5 text-xs text-slate-500">{new Date(user.created_at).toLocaleDateString()}</td><td className="px-5 py-3.5"><div className="flex justify-end gap-2"><button type="button" onClick={() => setDialog({ kind: "edit", user })} className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"><Edit3 size={14} />编辑</button><button type="button" onClick={() => setDialog({ kind: "reset", user })} className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:border-amber-200 hover:bg-amber-50 hover:text-amber-700"><KeyRound size={14} />重置密码</button><button type="button" onClick={() => { if (window.confirm(`确定要${user.is_disabled ? "启用" : "停用"}账号 ${user.username} 吗？`)) void updateAdminUserStatus(user.id, !user.is_disabled).then(() => { setUsers((items) => items.map((item) => item.id === user.id ? { ...item, is_disabled: !item.is_disabled } : item)); setNotice(`账号 ${user.username} 已${user.is_disabled ? "启用" : "停用"}。`); }).catch((error) => setNotice(error instanceof Error ? error.message : "更新账号状态失败。")); }} className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium ${user.is_disabled ? "border-emerald-200 text-emerald-700 hover:bg-emerald-50" : "border-slate-200 text-slate-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700"}`}><Power size={14} />{user.is_disabled ? "启用" : "停用"}</button></div></td></tr>)}</tbody></table></div>
     </section>
-    {dialog?.kind === "create" && <CreateUserDialog projects={projects} onClose={() => setDialog(null)} onSaved={async (message) => { setDialog(null); setNotice(message); await load(); }} />}
-    {dialog?.kind === "edit" && <EditUserDialog user={dialog.user} projects={projects} onClose={() => setDialog(null)} onSaved={async (user, message) => { setDialog(null); setUsers((current) => current.map((item) => item.id === user.id ? user : item)); setNotice(message); }} />}
+    {dialog?.kind === "create" && <AccountDialog projects={projects} onClose={() => setDialog(null)} onSaved={async (_, message) => { setDialog(null); setNotice(message); await load(); }} />}
+    {dialog?.kind === "edit" && <AccountDialog self={dialog.user.id === self} user={dialog.user} projects={projects} onClose={() => setDialog(null)} onSaved={async (user, message) => { setDialog(null); setUsers((current) => current.map((item) => item.id === user.id ? user : item)); setNotice(message); }} />}
     {dialog?.kind === "reset" && <ResetPasswordDialog user={dialog.user} onClose={() => setDialog(null)} onSaved={(message) => { setDialog(null); setNotice(message); }} />}
   </section>;
 }
 
-function CreateUserDialog({ projects, onClose, onSaved }: { projects: CodeProject[]; onClose: () => void; onSaved: (message: string) => Promise<void> }) {
-  const [username, setUsername] = useState(""); const [alias, setAlias] = useState(""); const [password, setPassword] = useState(""); const [projectIds, setProjectIds] = useState<number[]>([]); const [canCommitCode, setCanCommitCode] = useState(false); const [error, setError] = useState(""); const [saving, setSaving] = useState(false);
+function AccountDialog({ user, self = false, projects, onClose, onSaved }: {
+  user?: AdminUser; self?: boolean; projects: CodeProject[]; onClose: () => void;
+  onSaved: (user: AdminUser, message: string) => Promise<void>;
+}) {
+  const [username, setUsername] = useState(user?.username ?? "");
+  const [alias, setAlias] = useState(user?.alias ?? "");
+  const [password, setPassword] = useState("");
+  const [role, setRole] = useState<AccountRole>(user?.role === "admin" || user?.role === "customer" ? user.role : "user");
+  const [projectIds, setProjectIds] = useState(() => user?.role === "user"
+    ? user.project_ids.filter(id => projects.some(project => project.id === id)) : []);
+  const [canCommitCode, setCanCommitCode] = useState(user?.role === "user" && user.can_commit_code);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     const account = username.trim();
-    if (account.length < 2 || account.length > 64) {
+    if (!user && (account.length < 2 || account.length > 64)) {
       setError("账号长度须为 2–64 个字符。");
       return;
     }
     setSaving(true);
     setError("");
+    const permissions = { role, alias, project_ids: role === "user" ? projectIds : [], can_commit_code: role === "user" && canCommitCode };
     try {
-      await createAdminUser({ username: account, alias, password, project_ids: projectIds, can_commit_code: canCommitCode });
-      await onSaved("用户已创建，项目授权和代码提交权限已保存。");
+      const saved = user ? await updateAdminUserPermissions(user.id, permissions)
+        : await createAdminUser({ username: account, password, ...permissions });
+      await onSaved(saved, !user ? "用户已创建。" : role === user.role ? "用户信息已保存。" : "角色已更新，该账号需重新登录。");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "创建用户失败。");
+      setError(reason instanceof Error ? reason.message : "保存用户失败。");
     } finally {
       setSaving(false);
     }
   };
-  return <Dialog title="新增用户" description="账号用于登录，别名用于在管理页面快速识别成员。普通用户默认不能提交代码。" onClose={onClose}><form onSubmit={submit} className="space-y-4"><div className="grid gap-4 sm:grid-cols-2"><Field label="账号" value={username} onChange={value => { setUsername(value); setError(""); }} placeholder="2–64 个字符，如 ab 或张三" required /><Field label="用户别名" value={alias} onChange={setAlias} placeholder="例如：张三" /></div><Field label="初始密码" type="password" value={password} onChange={setPassword} placeholder="至少 6 位" required /><ProjectPickerWithFilter projects={projects} value={projectIds} onChange={setProjectIds} /><CodeCommitPermission value={canCommitCode} onChange={setCanCommitCode} />{error && <ErrorText message={error} />}<DialogActions onClose={onClose} saving={saving} submitText="创建用户" icon={<UserPlus size={16} />} /></form></Dialog>;
-}
-
-function EditUserDialog({ user, projects, onClose, onSaved }: { user: AdminUser; projects: CodeProject[]; onClose: () => void; onSaved: (user: AdminUser, message: string) => Promise<void> }) {
-  const activeProjectIds = useMemo(() => new Set(projects.map((project) => project.id)), [projects]);
-  const [alias, setAlias] = useState(user.alias || ""); const [projectIds, setProjectIds] = useState(() => user.project_ids.filter((projectId) => activeProjectIds.has(projectId))); const [canCommitCode, setCanCommitCode] = useState(user.can_commit_code); const [error, setError] = useState(""); const [saving, setSaving] = useState(false);
-  const submit = async (event: React.FormEvent) => { event.preventDefault(); setSaving(true); setError(""); try { const validProjectIds = projectIds.filter((projectId) => activeProjectIds.has(projectId)); await updateAdminUserAlias(user.id, alias); if (user.role !== "admin") { await updateAdminUserProjects(user.id, validProjectIds); await updateAdminUserCodeCommitPermission(user.id, canCommitCode); } await onSaved({ ...user, alias: alias.trim() || null, project_ids: user.role === "admin" ? user.project_ids : validProjectIds, can_commit_code: user.role === "admin" || canCommitCode }, "用户信息已保存。"); } catch (reason) { setError(reason instanceof Error ? reason.message : "保存用户失败。"); } finally { setSaving(false); } };
-  return <Dialog title={`编辑 ${user.username}`} description="可以更新用户别名、聊天项目范围和代码提交权限。" onClose={onClose}><form onSubmit={submit} className="space-y-4"><Field label="账号" value={user.username} onChange={() => undefined} disabled /><Field label="用户别名" value={alias} onChange={setAlias} placeholder="未设置别名" />{user.role === "admin" ? <div className="rounded-xl border border-violet-100 bg-violet-50 px-3 py-3 text-sm text-violet-700"><ShieldCheck size={16} className="mr-1.5 inline" />管理员默认拥有全部项目和代码提交权限，无需单独授权。</div> : <><ProjectPickerWithFilter projects={projects} value={projectIds} onChange={setProjectIds} /><CodeCommitPermission value={canCommitCode} onChange={setCanCommitCode} /></>}{error && <ErrorText message={error} />}<DialogActions onClose={onClose} saving={saving} submitText="保存修改" icon={<Edit3 size={16} />} /></form></Dialog>;
+  return <Dialog title={user ? "编辑 " + user.username : "新增用户"} description="账号用于登录，别名会显示在聊天和联系人列表中。" onClose={onClose}>
+    <form onSubmit={submit} className="space-y-4">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="账号" value={username} onChange={setUsername} placeholder="2–64 个字符，如 ab 或张三" disabled={!!user} required />
+        <Field label="用户别名" value={alias} onChange={setAlias} placeholder="例如：张三" />
+      </div>
+      {!user && <Field label="初始密码" type="password" value={password} onChange={setPassword} placeholder="至少 6 位" required />}
+      <fieldset>
+        <legend className="mb-2 text-sm font-medium text-slate-700">账号角色</legend>
+        <div className="grid grid-cols-3 gap-2">
+          {(["user", "customer", "admin"] as const).map(id =>
+            <label key={id} className="flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-1 py-2.5 text-sm has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50 has-[:checked]:text-blue-700 has-[:disabled]:cursor-default">
+              <input type="radio" name="role" value={id} disabled={self} checked={role === id} onChange={() => setRole(id)}/>
+              {{ user: "普通用户", customer: "客户", admin: "管理员" }[id]}
+            </label>)}
+        </div>
+        {self && <p className="mt-2 text-xs text-slate-500">不能修改自己的管理员身份。</p>}
+        {user && role !== user.role && <p className="mt-2 text-xs text-amber-700">保存后该账号需重新登录，原有项目授权将由新角色的权限替换。</p>}
+      </fieldset>
+      {role === "user" ? <>
+        <ProjectPickerWithFilter projects={projects} value={projectIds} onChange={setProjectIds}/>
+        <CodeCommitPermission value={canCommitCode} onChange={setCanCommitCode}/>
+      </> : <p className="rounded-xl bg-slate-50 p-3 text-sm leading-6 text-slate-700">
+        <ShieldCheck size={16} className="mr-1.5 inline"/>
+        {role === "customer" ? "仅可私聊、参加受邀群聊及 @ 机器人。无法查看项目会话或进入管理页面。"
+          : "可以管理账号、查看全部项目和会话审计，并拥有代码提交权限。"}
+      </p>}
+      {error && <ErrorText message={error}/>}
+      <DialogActions onClose={onClose} saving={saving} submitText={user ? "保存修改" : "创建用户"} icon={user ? <Edit3 size={16}/> : <UserPlus size={16}/>}/>
+    </form>
+  </Dialog>;
 }
 
 function CodeCommitPermission({ value, onChange }: { value: boolean; onChange: (value: boolean) => void }) { return <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm text-slate-700 hover:border-blue-200 hover:bg-blue-50/40"><input type="checkbox" checked={value} onChange={(event) => onChange(event.target.checked)} className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600" /><span><span className="block font-medium text-slate-800">允许提交代码</span><span className="mt-0.5 block text-xs leading-5 text-slate-500">未勾选时，该用户只能查看、拉取和修改本地代码，不能执行提交或推送。</span></span></label>; }

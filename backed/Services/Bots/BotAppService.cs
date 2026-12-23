@@ -25,7 +25,8 @@ public sealed class BotAppService(IHttpContextAccessor context, IAuthService aut
     public Task<IActionResult> Library() => Run(user => bots.Library(user));
 
     [HttpPost("heartbeat")]
-    public Task<IActionResult> Heartbeat() => Run(user => { bots.Heartbeat(user); return new { ok = true }; });
+    public Task<IActionResult> Heartbeat([FromBody] BotHeartbeat? input = null) =>
+        Run(user => { bots.Heartbeat(user, input?.IdleSeconds ?? 0, input?.Activity); return new { ok = true }; });
 
     [HttpGet("directory")]
     public Task<IActionResult> Directory() => Run(user => bots.DirectoryFor(user));

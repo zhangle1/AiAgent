@@ -1,3 +1,4 @@
+using AiAgent.Backend.Services.PerformanceMonitor;
 using AiAgent.Backend.Services.Chat.Orchestration;
 using AiAgent.Backend.Services.TaskQueue;
 using AiAgent.Backend.Services.Chat;
@@ -75,6 +76,7 @@ builder.Services.AddHttpClient("DingTalkSessionWebhook", client => client.Timeou
     UseProxy = false
 });
 builder.Services.AddDataProtection();
+builder.Services.AddPerformanceMonitor();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
@@ -108,6 +110,8 @@ builder.Services.AddCors(options =>
 });
 
 builder.Services.AddSingleton<IModelCatalogService, ModelCatalogService>();
+builder.Services.AddSingleton<AiAgent.Backend.Services.ImageStudio.DesignImageGenerator>();
+builder.Services.AddSingleton<AiAgent.Backend.Services.ImageStudio.IStudioCodexClient, AiAgent.Backend.Services.ImageStudio.StudioCodexClient>();
 builder.Services.AddSingleton<ModelMetadataStore>();
 builder.Services.AddSingleton<ModelDiscoveryService>();
 builder.Services.AddSingleton<AiAgent.Backend.Services.KunBuddy.KunBuddyGatewayService>();
@@ -123,7 +127,10 @@ builder.Services.AddSingleton<IMemoryCandidateService, MemoryCandidateService>()
 builder.Services.AddHostedService<MemoryCandidateHostedService>();
 builder.Services.AddSingleton<IAdminService, AdminService>();
 builder.Services.AddSingleton<AdminHealthService>();
+builder.Services.AddSingleton<AdminHealthHistoryStore>();
+builder.Services.AddHostedService<AdminHealthHistoryWorker>();
 builder.Services.AddSingleton<IChatSessionService, ChatSessionService>();
+builder.Services.AddSingleton<ChatSessionShareService>();
 builder.Services.AddSingleton<IWorkCanvasService, WorkCanvasService>();
 builder.Services.AddSingleton<CanvasCollaborationService>();
 builder.Services.AddSingleton<CanvasCollaborationWakeup>();
@@ -230,7 +237,8 @@ builder.Services.AddHttpClient("ontology-readonly", client => {
 builder.Services.AddTransient<CodeRuntimeAccessFilter>();
 builder.Services.AddHostedService(provider => provider.GetRequiredService<ChatRuntimeService>());
 builder.Services.AddSingleton<IGitWorkspaceService, GitWorkspaceService>();
-builder.Services.AddSingleton<ICodeRepositoryGitService, CodeRepositoryGitService>();
+builder.Services.AddSingleton<CodeRepositoryGitService>();
+builder.Services.AddSingleton<ICodeRepositoryGitService>(services => services.GetRequiredService<CodeRepositoryGitService>());
 builder.Services.AddSingleton<IProjectAutoGitUpdateService, ProjectAutoGitUpdateService>();
 builder.Services.AddHostedService<ProjectAutoGitUpdateHostedService>();
 builder.Services.AddSingleton<IProjectPushService, ProjectPushService>();
@@ -304,6 +312,25 @@ app.UseSwaggerUI(options =>
 app.UseCors("AiAgentCors");
 app.Use(async (context, next) =>
 {
+    var monitorRequest = context.Request.Path.StartsWithSegments(PerformanceMonitorEndpoints.Route);
+    if (monitorRequest)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } bodyLimit)
+        {
+            var isUpload = string.Equals(context.Request.Path.Value?.TrimEnd('/'), PerformanceMonitorEndpoints.UploadRoute, StringComparison.OrdinalIgnoreCase);
+            bodyLimit.MaxRequestBodySize = isUpload ? 8L * 1024 * 1024 : 128 * 1024;
+        }
+        if (!HttpMethods.IsGet(context.Request.Method) &&
+            context.Request.Headers["Sec-Fetch-Site"].ToString() is "cross-site" or "same-site")
+        { context.Response.StatusCode = 403; return; }
+    }
+    if (PerformanceMonitorEndpoints.IsProbeUpload(context.Request))
+    {
+        if (!PerformanceMonitorEndpoints.CanIngestProbe(context)) { context.Response.StatusCode = 401; return; }
+        await next();
+        return;
+    }
     if (context.Request.Path.StartsWithSegments("/api/v1") && !context.Request.Path.StartsWithSegments("/api/v1/auth"))
     {
         var auth = context.RequestServices.GetRequiredService<IAuthService>();
@@ -317,6 +344,11 @@ app.Use(async (context, next) =>
             context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
             return;
         }
+        if (user == null && ChatSessionShareAppService.IsPublicRead(context.Request))
+        {
+            await next();
+            return;
+        }
         if (user == null)
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
@@ -328,7 +360,15 @@ app.Use(async (context, next) =>
             }, context.RequestAborted);
             return;
         }
-        if (context.Request.Path.StartsWithSegments(AdminHealthEndpoint.Route)) context.Features.Set(user);
+        if (user.IsCustomer && !CustomerAccess.Allows(context.Request))
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await context.Response.WriteAsJsonAsync(new { message = "客户账号仅可使用团队聊天。" }, context.RequestAborted);
+            return;
+        }
+        if (context.Request.Path.StartsWithSegments(AdminHealthEndpoint.Route) ||
+            monitorRequest)
+            context.Features.Set(user);
     }
     await next();
 });
@@ -355,5 +395,7 @@ app.Map("/api/v1/code-repositories/package/ws", async context =>
 });
 app.MapGet("/", () => Results.Redirect("/swagger"));
 app.MapGet(AdminHealthEndpoint.Route, AdminHealthEndpoint.ReadAsync);
+app.MapGet(AdminHealthEndpoint.HistoryRoute, AdminHealthEndpoint.ReadHistoryAsync);
+app.MapPerformanceMonitor();
 app.MapControllers();
 app.Run();

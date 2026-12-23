@@ -102,7 +102,7 @@ export type ChatFileAttachment = {
   content_type: string;
   size_bytes: number;
   kind: "document";
-  extraction_status: "ready" | "unsupported";
+  extraction_status: "ready" | "unsupported" | "original";
   extraction_id?: string | null;
 };
 
@@ -119,6 +119,24 @@ export type ChatUploadFile = {
   uploader_id?: string | null;
   uploader_name?: string | null;
 };
+
+export type ChatWorkbook = { id: string; file_name: string; session_id?: string | null };
+export const isChatWorkbook = (name: string) => /\.(?:xls[xmb]?|xlt[xm]?)$/i.test(name);
+export const isOriginalFile = (file: ChatFileAttachment) =>
+  file.extraction_status === "original" || isChatWorkbook(file.file_name) || /\.(?:zip|rar)$/i.test(file.file_name);
+
+export type WorkbookPage = {
+  sheets: string[]; sheet: number; row: number; column: number; rowCount: number; columnCount: number;
+  rows: string[][]; clipped: boolean; pageRows: number; pageColumns: number;
+};
+
+export async function getChatWorkbook(file: ChatWorkbook, position: {sheet: number; row: number; column: number}, signal: AbortSignal) {
+  const query = new URLSearchParams();
+  if (file.session_id) query.set("session_id", file.session_id);
+  for (const [key, value] of Object.entries(position)) query.set(key, String(value));
+  return parseJson<WorkbookPage>(await fetch(`/api/v1/chat/attachments/files/${encodeURIComponent(file.id)}/workbook?${query}`,
+    { cache: "no-store", signal }));
+}
 
 export type ChatFileExtractionPreview = {
   attachment_id: string;
@@ -178,10 +196,12 @@ export async function uploadChatDrawing(file: File, signal: AbortSignal): Promis
   return parseJson<ChatImageAttachment>(await fetch("/api/v1/chat/attachments/drawings", { method: "POST", body, signal }));
 }
 
-export async function uploadChatFile(file: File): Promise<ChatFileAttachment> {
+export async function uploadChatFile(file: File, signal?: AbortSignal): Promise<ChatFileAttachment> {
   const body = new FormData();
   body.set("file", file);
-  return parseJson<ChatFileAttachment>(await fetch("/api/v1/chat/attachments/files", { method: "POST", body }));
+  const response = await fetch("/api/v1/chat/attachments/files", { method: "POST", body, signal });
+  if (response.status === 413) throw new Error("文件超过服务端上传上限，请缩小文件或联系管理员。");
+  return parseJson<ChatFileAttachment>(response);
 }
 
 export async function deleteChatImage(attachmentId: string): Promise<void> {

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using AiAgent.Backend.Dtos.Bots;
 using AiAgent.Backend.Entities.Auth;
@@ -28,9 +27,9 @@ public sealed partial class BotService
     private string[] ValidatePeople(AuthenticatedUser owner, long project, string[] ids)
     {
         Require(ids.Length <= 32 && ids.All(x => !string.IsNullOrWhiteSpace(x) && x != owner.Id) &&
-            ids.Distinct().Count() == ids.Length, "请选择最多 32 位不同的同项目联系人。");
+            ids.Distinct().Count() == ids.Length, "请选择最多 32 位不同的项目成员或客户。");
         foreach (var id in ids)
-            Require(access.CanAccess(Account(id), project), "成员不可用或没有该项目的访问权限。", 403);
+            Require(CanParticipate(Account(id), project), "成员不可用或没有该项目的访问权限。", 403);
         return ids;
     }
 
@@ -58,24 +57,45 @@ public sealed partial class BotService
 
     private AiBotRoom[] VisibleRooms(AuthenticatedUser user, List<long> projects, bool groupsOnly)
     {
-        if (projects.Count == 0) return [];
+        // Zero is reserved for person-to-person rooms. Always check the parsed participants too.
+        var scopes = projects.Append(0L).ToList();
         // Reduce the transferred rows first. The parsed membership boundary below is still authoritative.
         var key = JsonSerializer.Serialize(user.Id) + ":";
-        var query = db.Queryable<AiBotRoom>().Where(x => projects.Contains(x.ProjectId) &&
+        var query = db.Queryable<AiBotRoom>().Where(x => scopes.Contains(x.ProjectId) &&
             (x.UserId == user.Id || (x.Template == "group" && x.Participants != null && x.Participants.Contains(key))));
         if (groupsOnly) query = query.Where(x => x.Template == "group");
-        return query.OrderByDescending(x => x.UpdatedAt).ToList().Where(x => Floor(x, user.Id) != long.MaxValue).ToArray();
+        return query.OrderByDescending(x => x.UpdatedAt).ToList().Where(x =>
+            (x.ProjectId != 0 || IsPersonalDirect(x)) && Floor(x, user.Id) != long.MaxValue).ToArray();
     }
+
+    private static bool IsPersonalDirect(AiBotRoom room) => room.ProjectId == 0 && room.Template == "group" &&
+        People(room) is { Direct: true, Joined.Count: 1 } && MemberIds(room).Length == 0;
 
     public BotSummary Direct(AuthenticatedUser user, BotDirect input)
     {
-        Require(access.CanAccess(user, input.ProjectId), "项目不可用。", 403);
-        ValidatePeople(user, input.ProjectId, [input.UserId]);
+        if (user.IsCustomer)
+        {
+            lock (gate) return CustomerDirect(user, input.UserId);
+        }
+        Require(!string.IsNullOrWhiteSpace(input.UserId) && input.UserId != user.Id, "请选择其他联系人。");
+        // Legacy clients can reopen scoped rooms. New clients always send just the peer.
+        if (input.ProjectId != 0)
+        {
+            Require(access.CanAccess(user, input.ProjectId), "项目不可用。", 403);
+            ValidatePeople(user, input.ProjectId, [input.UserId]);
+        }
+        else Account(input.UserId);
         var pair = new[] { user.Id, input.UserId }.Order(StringComparer.Ordinal).ToArray();
         var id = Key(new { direct = pair, input.ProjectId });
         lock (gate)
         {
             var room = db.Queryable<AiBotRoom>().First(x => x.Id == id);
+            // An account converted from staff can no longer own the project side of a direct chat.
+            if (room != null && room.UserId == input.UserId && Account(input.UserId).IsCustomer)
+            {
+                id = Key(new { direct = pair, input.ProjectId, staff = user.Id });
+                room = db.Queryable<AiBotRoom>().First(x => x.Id == id);
+            }
             if (room == null)
             {
                 room = new AiBotRoom { Id = id, UserId = user.Id, Name = "私聊", Template = "group", ProjectId = input.ProjectId,
@@ -86,19 +106,19 @@ public sealed partial class BotService
         }
     }
 
-    private readonly ConcurrentDictionary<string, DateTime> seen = new();
-    public void Heartbeat(AuthenticatedUser user) => seen[user.Id] = DateTime.UtcNow;
+    public void Heartbeat(AuthenticatedUser user, int idleSeconds = 0, string? activity = null) =>
+        feed.Heartbeat(user.Id, idleSeconds, activity, user.IsCustomer);
+    internal void CheckPresence() => feed.CheckPresence();
 
     public BotDirectory DirectoryFor(AuthenticatedUser user, bool includeRooms = true)
     {
-        if (!feed.Online(user.Id)) Heartbeat(user);
+        if (user.IsCustomer) return CustomerDirectory(user, includeRooms);
         var allowed = access.GetAccessibleProjectIds(user);
-        if (allowed.Count == 0) return new([], [], []);
-        var projects = db.Queryable<AiCodeProject>().Where(x => allowed.Contains(x.Id) && !x.IsDeleted)
+        var projects = allowed.Count == 0 ? new Dictionary<long, string>() :
+            db.Queryable<AiCodeProject>().Where(x => allowed.Contains(x.Id) && !x.IsDeleted)
             .Select(x => new { x.Id, x.DisplayName }).ToList().ToDictionary(x => x.Id, x => x.DisplayName);
         var ids = projects.Keys.ToList();
-        if (ids.Count == 0) return new([], [], []);
-        var grants = db.Queryable<AiUserCodeProject>().Where(x => ids.Contains(x.CodeProjectId))
+        var grants = ids.Count == 0 ? null : db.Queryable<AiUserCodeProject>().Where(x => ids.Contains(x.CodeProjectId))
             .Select(x => new { x.UserId, x.CodeProjectId }).ToList().ToLookup(x => x.UserId, x => x.CodeProjectId);
         var users = db.Queryable<AiUser>().Where(x => x.Id != user.Id && !x.IsDisabled)
             .Select(x => new AiUser { Id = x.Id, Username = x.Username, Alias = x.Alias, Role = x.Role }).ToList();
@@ -108,7 +128,7 @@ public sealed partial class BotService
             .Union(feed.RunningDeliveries).ToList();
         var active = new List<(string User, long Project, string Session)>();
         if (commands.Count > 0)
-            active.AddRange(db.Queryable<AiChatSession>().Where(x => commands.Contains(x.Id) && x.CodeProjectId != null && ids.Contains(x.CodeProjectId.Value) && !x.IsDeleted && !x.IsArchived)
+            active.AddRange(db.Queryable<AiChatSession>().Where(x => commands.Contains(x.Id) && x.CodeProjectId != null && !x.IsDeleted && !x.IsArchived)
                 .Select(x => new { x.UserId, x.CodeProjectId, x.Id }).ToList()
                 .Select(x => (x.UserId, x.CodeProjectId ?? 0, x.Id)));
         var turns = db.Queryable<AiBotEntry>().Where(x => x.State == "running" || x.State == "stopping")
@@ -119,24 +139,37 @@ public sealed partial class BotService
             var posts = turns.Select(t => t.ParentId).Distinct().ToList();
             var senders = db.Queryable<AiBotEntry>().Where(x => posts.Contains(x.Id)).Select(x => new { x.Id, x.SenderId })
                 .ToList().ToDictionary(x => x.Id, x => x.SenderId);
-            foreach (var r in db.Queryable<AiBotRoom>().Where(x => rooms.Contains(x.Id) && ids.Contains(x.ProjectId))
+            foreach (var r in db.Queryable<AiBotRoom>().Where(x => rooms.Contains(x.Id))
                 .Select(x => new { x.Id, x.UserId, x.ProjectId }).ToList())
                 foreach (var t in turns.Where(t => t.RoomId == r.Id))
                     active.Add((senders.GetValueOrDefault(t.ParentId) ?? r.UserId, r.ProjectId, r.Id));
         }
         var contacts = new List<BotContact>();
-        var online = feed.OnlineUsers();
+        var presence = feed.PresenceSnapshot();
+        var activities = feed.StaffActivities();
         var sessions = active.ToLookup(x => x.User);
         foreach (var u in users)
         {
-            var common = string.Equals(u.Role, "admin", StringComparison.OrdinalIgnoreCase) ? ids.ToArray() : grants[u.Id].Distinct().ToArray();
-            if (common.Length == 0) continue;
+            if (u.Role == "customer")
+            {
+                if (ids.Count == 0) continue;
+                var customerState = presence.GetValueOrDefault(u.Id);
+                contacts.Add(new(u.Id, Display(u), customerState != TeamEvents.State.Offline, ids.ToArray(), [], 0,
+                    customerState == TeamEvents.State.Idle, true));
+                continue;
+            }
+            var admin = string.Equals(u.Role, "admin", StringComparison.OrdinalIgnoreCase);
+            var common = admin ? ids.ToArray() : grants?[u.Id].Distinct().ToArray() ?? [];
+            // Colleagues are visible across projects. Only shared projects expose names and counts.
             var runningHere = sessions[u.Id].Where(x => common.Contains(x.Project)).ToArray();
-            contacts.Add(new(u.Id, Display(u), online.Contains(u.Id) || seen.TryGetValue(u.Id, out var last) && last > DateTime.UtcNow.AddSeconds(-75),
-                common, runningHere.Select(x => projects[x.Project]).Distinct().ToArray(), runningHere.Distinct().Count()));
+            var state = presence.GetValueOrDefault(u.Id);
+            contacts.Add(new(u.Id, Display(u), state != TeamEvents.State.Offline,
+                common, runningHere.Select(x => projects[x.Project]).Distinct().ToArray(), runningHere.Distinct().Count(),
+                state == TeamEvents.State.Idle, Activity: activities.GetValueOrDefault(u.Id), Admin: admin,
+                OtherWork: sessions[u.Id].Any(x => !common.Contains(x.Project))));
         }
         var names = contacts.ToDictionary(c => c.Id, c => c.Name);
-        return new(contacts.OrderByDescending(x => x.Online).ThenBy(x => x.Name).ToArray(),
+        return new(contacts.OrderByDescending(x => x.Online).ThenBy(x => x.Idle).ThenBy(x => x.Name).ToArray(),
             includeRooms ? VisibleRooms(user, ids, true).Select(x => VisibleRoom(x, user.Id, names)).ToArray() : [],
             projects.Select(p => new BotProject(p.Key, p.Value)).ToArray());
     }

@@ -17,6 +17,15 @@ const nextConfig = {
   },
   // Permit development assets and HMR from common local and private-network hosts.
   allowedDevOrigins: ["192.168.1.8","192.168.0.45","192.168.90.162","192.168.1.4","192.168.3.199","192.168.1.6","192.168.3.199", "10.*.*.*", "127.*.*.*", "172.*.*.*", "192.168.*.*", "*.localhost", "**.localhost", "*.local", "**.local"],
+  async headers() {
+    return [{
+      source: "/chat-share/:token",
+      headers: [
+        { key: "Referrer-Policy", value: "no-referrer" },
+        { key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" },
+      ],
+    }];
+  },
   async rewrites() {
     return [
       {

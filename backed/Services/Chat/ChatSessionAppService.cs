@@ -31,14 +31,29 @@ public sealed class ChatSessionAppService : IDynamicApiController
     }
 
     [HttpGet("{sessionId}")]
-    public Task<ActionResult<ChatSessionDetailDto>> Get(string sessionId, CancellationToken cancellationToken, [FromQuery(Name = "after_message_id")] long? afterMessageId = null)
+    public Task<ActionResult<ChatSessionDetailDto>> Get(string sessionId, CancellationToken cancellationToken, [FromQuery(Name = "after_message_id")] long? afterMessageId = null,
+        [FromQuery] int? limit = null, [FromQuery(Name = "before_message_id")] long? beforeMessageId = null,
+        [FromQuery(Name = "from_message_id")] long? fromMessageId = null)
         => new WebRequestAuthentication(_httpContextAccessor.HttpContext!, cancellationToken)
             .ReadAsync<ChatSessionDetailDto>(_authService, async (user, token) =>
             {
-                var detail = await _sessions.GetAsync(user, sessionId, token, afterMessageId);
+                if (limit is <= 0 || beforeMessageId is <= 0 || fromMessageId is <= 0 ||
+                    (beforeMessageId.HasValue && fromMessageId.HasValue) ||
+                    (afterMessageId.HasValue && (limit.HasValue || beforeMessageId.HasValue || fromMessageId.HasValue)))
+                    return new BadRequestObjectResult(new { message = "会话翻页参数无效。" });
+                var detail = await _sessions.GetAsync(user, sessionId, token, afterMessageId, limit, beforeMessageId, fromMessageId);
                 if (detail == null) return new NotFoundObjectResult(new { message = "会话不存在。" });
                 return detail;
             });
+
+    [HttpGet("{sessionId}/questions")]
+    public async Task<IActionResult> Questions(string sessionId, [FromQuery(Name = "before_message_id")] long beforeMessageId, CancellationToken cancellationToken)
+    {
+        var user = await RequireUser(cancellationToken);
+        if (beforeMessageId <= 0) return new BadRequestObjectResult(new { message = "会话定位参数无效。" });
+        var questions = await _sessions.QuestionsAsync(user, sessionId, beforeMessageId, cancellationToken);
+        return questions == null ? new NotFoundResult() : new OkObjectResult(questions);
+    }
 
     [HttpGet("{sessionId}/diagnostics")]
     public async Task<object> Diagnostics(string sessionId, CancellationToken cancellationToken)

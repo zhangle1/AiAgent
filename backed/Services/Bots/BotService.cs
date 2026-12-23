@@ -43,17 +43,19 @@ public sealed partial class BotService(ISqlSugarClient db, IProjectAccessService
         if (!condition) throw new BotError(error, status);
     }
 
-    private BotModel[] Models()
+    private IEnumerable<AiAgent.Backend.Models.Settings.CatalogModel> ConfiguredModels()
     {
         var service = catalog.Load(true).Services.Llm;
         return service.Profiles.Where(p => !string.IsNullOrWhiteSpace(p.BaseUrl)).SelectMany(p => p.Models)
             .Where(m => !string.IsNullOrWhiteSpace(m.Id) && !string.IsNullOrWhiteSpace(m.Model))
-            .DistinctBy(m => m.Id).OrderByDescending(m => m.Id == service.ActiveModelId)
-            .Select(m => new BotModel(m.Id, m.Name)).ToArray();
+            .DistinctBy(m => m.Id).OrderByDescending(m => m.Id == service.ActiveModelId);
     }
+
+    private BotModel[] Models() => ConfiguredModels().Select(m => new BotModel(m.Id, m.Name)).ToArray();
 
     public BotLibrary Library(AuthenticatedUser user)
     {
+        Require(!user.IsCustomer, "客户账号仅可使用团队聊天。", 403);
         var allowed = access.GetAccessibleProjectIds(user);
         var ids = allowed.Count == 0 ? [] : db.Queryable<AiCodeProject>()
             .Where(x => allowed.Contains(x.Id) && x.IsDeleted == false).Select(x => x.Id).ToList();
@@ -64,7 +66,11 @@ public sealed partial class BotService(ISqlSugarClient db, IProjectAccessService
     private AiBotRoom Room(AuthenticatedUser user, string id, bool single = false)
     {
         var room = db.Queryable<AiBotRoom>().First(x => x.Id == id);
-        if (room == null || single && room.Template == "group" || !access.CanAccess(user, room.ProjectId))
+        if (!single && room != null && IsPersonalDirect(room) && Floor(room, user.Id) != long.MaxValue &&
+            !(user.IsCustomer && room.UserId == user.Id) && !Account(room.UserId).IsCustomer)
+            return room;
+        if (room == null || room.ProjectId == 0 || single && room.Template == "group" ||
+            (user.IsCustomer ? room.UserId == user.Id || room.Template != "group" : !access.CanAccess(user, room.ProjectId)))
             throw new BotError("找不到 Bot 或无项目访问权限。", 404);
         if (room.UserId != user.Id && (room.Template != "group" || Floor(room, user.Id) == long.MaxValue ||
             !access.CanAccess(Account(room.UserId), room.ProjectId)))
@@ -166,13 +172,18 @@ public sealed partial class BotService(ISqlSugarClient db, IProjectAccessService
     public BotDetail Detail(AuthenticatedUser user, string id, long? before = null)
     {
         var room = Room(user, id);
-        var project = db.Queryable<AiCodeProject>().Where(x => x.Id == room.ProjectId).Select(x => x.DisplayName).First();
+        var project = user.IsCustomer || People(room).Direct ? "" : db.Queryable<AiCodeProject>().Where(x => x.Id == room.ProjectId).Select(x => x.DisplayName).First();
         var group = room.Template == "group";
         var members = group ? Members(Account(room.UserId), room.ProjectId, MemberIds(room)) : [room];
         var floor = Floor(room, user.Id);
         var limit = before ?? long.MaxValue;
         var rows = db.Queryable<AiBotEntry>().Where(x => x.RoomId == id && x.Id < limit && x.Id > floor && (x.ParentId == 0 || x.ParentId > floor)).OrderByDescending(x => x.Id).Take(81).ToList();
-        var messages = Messages(room, members, rows, user.Id);
+        var messages = Messages(room, members, rows, user.Id, user.IsCustomer);
+        if (user.IsCustomer)
+            return new(CustomerSummary(VisibleRoom(room, user.Id)), "", members.Select(m => CustomerSummary(Summary(m)) with
+                { Preview = "", Enabled = m.Paused != true && Local(m) }).ToArray(),
+                messages,
+                [], null, null, rows.Count > 80, new("", ""), Roster(room));
         var patrol = group ? null : db.Queryable<AiBotPatrol>().First(x => x.BotId == id);
         return new(VisibleRoom(room, user.Id), project, members.Select(m => room.UserId == user.Id ? Summary(m) :
             Summary(m) with { Preview = "", IsOwner = false, Computer = Local(m) ? "" : "offline" }).ToArray(), messages,

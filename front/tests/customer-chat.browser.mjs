@@ -1,0 +1,193 @@
+// Driven by BotRoomTests.Browser_customer_chat. All identities and projects are synthetic.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import path from "node:path";
+const require = createRequire(path.join(process.env.AIAGENT_BROWSER_TOOLS || process.cwd(), "package.json"));
+const { chromium } = require("playwright");
+const api = process.env.BOT_FIXTURE_URL;
+const base = process.env.AIAGENT_BOT_TEST_URL;
+assert.match(api, /^http:\/\/127\.0\.0\.1:\d+$/);
+const browser = await chromium.launch({ channel: "chrome" });
+const errors = [];
+const customerRequests = [];
+async function screenshot(page, name) {
+  if (process.env.BOT_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.BOT_SCREENSHOTS, name + ".png") });
+}
+async function open(identity, routePath) {
+  const page = await browser.newPage({ viewport: { width: 1360, height: 860 } });
+  page.setDefaultTimeout(16000);
+  page.on("pageerror", err => errors.push(err.message));
+  await page.route("**/api/**", async route => {
+    const request = route.request();
+    const { pathname, search } = new URL(request.url());
+    if (identity === "customer") customerRequests.push(pathname);
+    if (/^\/api\/v1\/(bots\/|admin\/users|auth\/status)/.test(pathname)) {
+      const options = { url: api + pathname + search, headers: { ...request.headers(), "X-Fixture-User": identity } };
+      if (pathname.endsWith("/events")) return route.continue(options);
+      const response = await route.fetch(options);
+      if (response.status() >= 400) errors.push(pathname + " " + response.status());
+      return route.fulfill({ response });
+    }
+    let json = [];
+    if (pathname.endsWith("/code-repositories/projects")) json = [{ id: 1, name: "demo", display_name: "德民", repositories: [] }];
+    if (pathname.endsWith("/sessions/list")) json = { sessions: [] };
+    if (pathname.endsWith("/project-preferences")) json = { preferences: [] };
+    if (pathname.endsWith("/sidebar-preference")) json = { project_sort_mode: "recent" };
+    if (pathname.endsWith("/settings")) json = { ui: { preferred_agent: "none" }, catalog: { services: {
+      llm: { profiles: [] }, embedding: { profiles: [] }, search: { profiles: [] },
+    } } };
+    if (pathname.endsWith("/codex-model-policy")) json = { models: [], allowed_model_ids: [], allowed_reasoning_efforts: [] };
+    return route.fulfill({ json });
+  });
+  await page.routeWebSocket("**/api/**", () => {});
+  await page.goto(base + routePath, { waitUntil: "domcontentloaded", timeout: 60000 });
+  return page;
+}
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+try {
+  const admin = await open("owner", "/settings/admin/users");
+  await button(admin, "新增用户").click();
+  const account = admin.getByRole("dialog", { name: "新增用户" });
+  assert.ok(await account.getByRole("radio", { name: "普通用户" }).isChecked());
+  await account.getByLabel("账号", { exact: true }).fill("测试访客");
+  await account.getByLabel("初始密码").fill("fixture123");
+  await account.getByRole("radio", { name: "客户" }).check();
+  assert.equal(await account.getByText("允许提交代码").count(), 0);
+  await screenshot(admin, "customer-admin");
+  await button(account, "创建用户").click();
+  const row = admin.getByRole("row").filter({ hasText: "测试访客" });
+  await row.getByText("仅聊天").waitFor();
+  await button(row, "编辑").click();
+  await admin.getByRole("radio", { name: "管理员" }).check();
+  await button(admin, "保存修改").click();
+  await row.getByText("全部项目").waitFor();
+  await button(row, "编辑").click();
+  await admin.getByRole("radio", { name: "普通用户" }).check();
+  await button(admin, "保存修改").click();
+  await row.getByText("普通用户", { exact: true }).waitFor();
+  const client = await open("customer", "/settings/admin/users");
+  await client.getByText(/暂无会话，收到群聊邀请/).waitFor();
+  await client.waitForURL(base + "/chat");
+  assert.equal(await button(client, "新建团队群组").count(), 0);
+  assert.equal(await button(client, "打开团队聊天").count(), 0);
+  assert.equal(await client.getByText("用户管理").count(), 0);
+  const member = await open("guest", "/chat");
+  await member.getByRole("textbox", { name: "聊天输入，输入斜杠可引用项目" }).waitFor();
+  await button(member, "打开团队聊天").click();
+  const list = page => page.getByRole("region", { name: "团队会话列表" });
+  const colleague = list(member).getByRole("button", { name: /测试访客/ });
+  await colleague.waitFor();
+  assert.ok(await colleague.isEnabled());
+  const manager = list(member).getByRole("button", { name: /管理员/ });
+  await manager.getByText("在线 · 设置").waitFor();
+  await screenshot(member, "staff-visibility");
+  await button(admin, "打开团队聊天").click();
+  await list(admin).getByRole("button", { name: /同事/ }).getByText("在线 · 团队聊天").waitFor();
+  await manager.getByText("在线 · 团队聊天").waitFor();
+  await admin.close();
+  const directRequest = member.waitForRequest(req => req.url().endsWith("/bots/direct"));
+  await colleague.click();
+  const payload = (await directRequest).postDataJSON();
+  assert.deepEqual(Object.keys(payload), ["userId"]);
+  await member.getByPlaceholder("给 测试访客 发消息…").waitFor();
+  assert.equal(await member.getByText(/选择共同项目/).count(), 0);
+  await member.getByLabel("聊天草稿").fill("/");
+  assert.equal(await member.getByRole("listbox", { name: "群内机器人" }).count(), 0);
+  await member.getByLabel("聊天草稿").fill("");
+  await screenshot(member, "direct-chat");
+  await button(member, "新建团队群组").click();
+  const form = member.getByRole("dialog", { name: "新建群组" });
+  await form.getByLabel("群组名称").fill("售后支持");
+  await form.getByRole("checkbox", { name: /客服助手/ }).check();
+  await form.getByRole("checkbox", { name: /问题分析/ }).check();
+  await form.getByLabel("邀请 客户小陈").check();
+  await screenshot(member, "customer-invite");
+  await button(form, "创建群组").click();
+  await button(client, "售后支持 · 群聊").click();
+  const conversation = client.getByRole("region", { name: "团队会话", exact: true });
+  const draft = conversation.getByLabel("聊天草稿");
+  const picker = client.getByRole("listbox", { name: "群内机器人" });
+  await draft.fill("https://example.org/help");
+  assert.equal(await picker.count(), 0);
+  await draft.fill("/");
+  await picker.waitFor();
+  await draft.press("ArrowDown");
+  assert.equal(await picker.getByRole("option").nth(1).getAttribute("aria-selected"), "true");
+  await draft.press("Escape");
+  await picker.waitFor({ state: "hidden" });
+  await draft.fill("请帮忙 /客服");
+  await picker.getByRole("option", { name: "客服助手" }).waitFor();
+  await draft.press("Enter");
+  assert.equal(await draft.inputValue(), "请帮忙 @客服助手 ");
+  await draft.fill("/");
+  await screenshot(client, "customer-slash");
+  await picker.getByRole("option", { name: "客服助手" }).click();
+  assert.equal(await draft.inputValue(), "@客服助手 ");
+  await draft.press("End");
+  await client.keyboard.insertText("工序报工提交后，进度是怎么更新的？");
+  await button(conversation, "发送").click();
+  await conversation.getByText(/Codex · gpt-6.2-sol/).waitFor();
+  await conversation.getByText(/已运行 [1-9]/).waitFor();
+  await conversation.getByText("3 次调用", { exact: true }).waitFor();
+  const timeline = conversation.getByRole("list", { name: "执行步骤" });
+  await timeline.getByText(/正在读取文件/).waitFor();
+  assert.match(await timeline.innerText(), /正在推理分析/);
+  assert.match(await timeline.innerText(), /正在搜索项目代码/);
+  const toggle = conversation.getByRole("button", { name: /3 次调用/ });
+  await toggle.click();
+  await timeline.waitFor({ state: "detached" });
+  await toggle.click();
+  await timeline.waitFor();
+  assert.doesNotMatch(await client.locator("body").innerText(), /PRIVATE_/);
+  await screenshot(client, "customer-running");
+  await client.setViewportSize({ width: 390, height: 844 });
+  await draft.fill("/");
+  await picker.waitFor();
+  await screenshot(client, "customer-slash-mobile");
+  await picker.getByRole("option", { name: "问题分析" }).click();
+  assert.equal(await draft.inputValue(), "@问题分析 ");
+  await draft.fill("");
+  await screenshot(client, "customer-running-mobile");
+  assert.ok(await client.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await client.setViewportSize({ width: 1360, height: 860 });
+  assert.ok((await fetch(api + "/fixture-release", { method: "POST" })).ok);
+  await conversation.getByText("ok", { exact: true }).waitFor();
+  const duration = await conversation.getByText(/^耗时 /).innerText();
+  const assertFinished = async scope => {
+    assert.equal(await scope.getByText(/执行过程|过程记录|次调用|已运行/).count(), 0);
+    assert.equal(await scope.locator('[aria-label="执行步骤"]').count(), 0);
+    await scope.getByText(/Codex · gpt-6.2-sol/).waitFor();
+  };
+  await assertFinished(conversation);
+  assert.match(duration, /耗时 [1-9]/);
+  await member.getByRole("region", { name: "团队会话", exact: true }).getByText("ok", { exact: true }).waitFor();
+  await assertFinished(member.getByRole("region", { name: "团队会话", exact: true }));
+  assert.equal(await button(client, "群设置").count(), 0);
+  assert.doesNotMatch(await client.locator("body").innerText(), /德民|项目会话|项目权限|用户管理|代码库|搜索项目|测试访客|在线 · 团队聊天|管理员/);
+  await screenshot(client, "customer-chat");
+  await client.getByRole("button", { name: /同事.*(在线|待机|离线)/ }).click();
+  await conversation.getByPlaceholder("给 同事 发消息…").fill("私聊确认");
+  await button(conversation, "发送").click();
+  await member.getByRole("region", { name: "团队会话列表" }).getByText("私聊确认").waitFor();
+  await client.setViewportSize({ width: 390, height: 844 });
+  await screenshot(client, "customer-mobile");
+  assert.ok(await client.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await client.goto(base + "/chat?session=forbidden&project=1");
+  await client.waitForURL(base + "/chat");
+  await button(client, "售后支持 · 群聊").waitFor();
+  await button(client, "售后支持 · 群聊").click();
+  await conversation.getByText(/Codex · gpt-6.2-sol/).waitFor();
+  assert.equal(await conversation.getByText(/^耗时 /).innerText(), duration);
+  await assertFinished(conversation);
+  assert.deepEqual(customerRequests.filter(url => !/^\/api\/v1\/(auth\/status$|settings\/ui$|bots\/)/.test(url)), []);
+  assert.deepEqual(errors, []);
+} catch (e) {
+  console.error(errors, customerRequests.slice(-12));
+  for (const context of browser.contexts()) {
+    for (const page of context.pages()) {
+      console.error((await page.locator("body").innerText()).slice(0, 320));
+      await screenshot(page, "customer-failure-" + browser.contexts().indexOf(context));
+    }
+  }
+  throw e;
+} finally { await browser.close(); }

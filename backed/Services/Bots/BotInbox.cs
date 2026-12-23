@@ -72,13 +72,16 @@ public sealed partial class BotService
 
     public TeamEvents.Subscription Subscribe(AuthenticatedUser user)
     {
-        seen.TryRemove(user.Id, out _);
-        return feed.Subscribe(user.Id, access.GetAccessibleProjectIds(user));
+        return feed.Subscribe(user.Id, access.GetAccessibleProjectIds(user), user.IsCustomer);
     }
 
     public BotSummary? EventRoom(AuthenticatedUser user, string id)
     {
-        try { return VisibleRoom(Room(user, id), user.Id); }
+        try
+        {
+            var summary = VisibleRoom(Room(user, id), user.Id);
+            return user.IsCustomer ? CustomerSummary(summary) : summary;
+        }
         catch (BotError) { return null; }
     }
 
@@ -87,9 +90,9 @@ public sealed partial class BotService
 
     public BotSummary[] Inbox(AuthenticatedUser user)
     {
+        if (user.IsCustomer) return CustomerDirectory(user, true).Rooms;
         var allowed = access.GetAccessibleProjectIds(user);
-        if (allowed.Count == 0) return [];
-        var projects = db.Queryable<AiAgent.Backend.Entities.CodeRepository.AiCodeProject>()
+        var projects = allowed.Count == 0 ? new List<long>() : db.Queryable<AiAgent.Backend.Entities.CodeRepository.AiCodeProject>()
             .Where(x => allowed.Contains(x.Id) && !x.IsDeleted).Select(x => x.Id).ToList();
         var rooms = VisibleRooms(user, projects, true);
         var peers = rooms.Where(r => People(r).Direct).Select(r => r.UserId == user.Id

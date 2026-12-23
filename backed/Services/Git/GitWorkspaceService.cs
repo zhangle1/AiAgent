@@ -554,11 +554,12 @@ public sealed partial class GitWorkspaceService : IGitWorkspaceService
     }
 
     private async Task<GitProcessResult> RunGitAsync(string rootPath, IReadOnlyList<string> arguments, CancellationToken cancellationToken,
-        int? outputLimit = null)
+        int? outputLimit = null, string? isolatedIndex = null)
     {
         var startInfo = new ProcessStartInfo("git") { WorkingDirectory = rootPath, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
         // The server cannot answer an interactive credential prompt; fail clearly instead of leaving the runtime menu waiting.
         startInfo.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        if (isolatedIndex != null) startInfo.Environment["GIT_INDEX_FILE"] = isolatedIndex;
         var credential = _credential.Value;
         string? askPassPath = null;
         if (credential is not null)

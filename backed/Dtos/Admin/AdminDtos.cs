@@ -3,13 +3,18 @@ using AiAgent.Backend.Dtos.Chat;
 
 namespace AiAgent.Backend.Dtos.Admin;
 
-public sealed class AdminCreateUserRequest
+public class AdminUserPermissionsRequest
 {
-    [JsonPropertyName("username")] public string Username { get; set; } = string.Empty;
+    [JsonPropertyName("role")] public string Role { get; set; } = "user";
     [JsonPropertyName("alias")] public string? Alias { get; set; }
-    [JsonPropertyName("password")] public string Password { get; set; } = string.Empty;
     [JsonPropertyName("project_ids")] public List<long> ProjectIds { get; set; } = [];
     [JsonPropertyName("can_commit_code")] public bool CanCommitCode { get; set; }
+}
+
+public sealed class AdminCreateUserRequest : AdminUserPermissionsRequest
+{
+    [JsonPropertyName("username")] public string Username { get; set; } = string.Empty;
+    [JsonPropertyName("password")] public string Password { get; set; } = string.Empty;
 }
 
 public sealed class AdminUpdateUserAliasRequest

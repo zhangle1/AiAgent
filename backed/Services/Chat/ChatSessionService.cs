@@ -19,7 +19,9 @@ public interface IChatSessionService
     Task RecordUserMessageAsync(AuthenticatedUser user, ChatCompleteRequest request, CancellationToken cancellationToken);
     Task RecordAssistantMessageAsync(AuthenticatedUser user, ChatCompleteRequest request, string content, string? thinking, object? citations, string? modelId, string? model, CancellationToken cancellationToken);
     Task<List<ChatSessionSummaryDto>> ListAsync(AuthenticatedUser user, int limit, CancellationToken cancellationToken);
-    Task<ChatSessionDetailDto?> GetAsync(AuthenticatedUser user, string sessionId, CancellationToken cancellationToken, long? afterMessageId = null);
+    Task<ChatSessionDetailDto?> GetAsync(AuthenticatedUser user, string sessionId, CancellationToken cancellationToken, long? afterMessageId = null,
+        int? limit = null, long? beforeMessageId = null, long? fromMessageId = null);
+    Task<List<ChatQuestionDto>?> QuestionsAsync(AuthenticatedUser user, string sessionId, long beforeMessageId, CancellationToken cancellationToken);
     Task<bool> RenameAsync(AuthenticatedUser user, string sessionId, string title, CancellationToken cancellationToken);
     Task<bool> ArchiveAsync(AuthenticatedUser user, string sessionId, CancellationToken cancellationToken);
     Task<bool> DeleteAsync(AuthenticatedUser user, string sessionId, CancellationToken cancellationToken);
@@ -141,7 +143,23 @@ public sealed class ChatSessionService : IChatSessionService
         var documentAttachments = request.DocumentAttachmentIds.Count == 0
             ? new List<ResolvedChatFileAttachment>()
             : await _fileAttachments.PersistForSessionAsync(user, session.Id, request.DocumentAttachmentIds, cancellationToken);
-        var extractionIds = await _fileAttachments.PersistExtractionFilesAsync(user, session.Id, documentAttachments, cancellationToken);
+        var toExtract = documentAttachments.Where(item => !request.OriginalDocumentIds.Contains(item.Attachment.Id)).ToList();
+        Dictionary<string, string> extractionIds = new();
+        if (toExtract.Count > 0)
+        {
+            try { extractionIds = await _fileAttachments.PersistExtractionFilesAsync(user, session.Id, toExtract, cancellationToken); }
+            catch (Exception ex) when (ChatOriginalFiles.ConversionFailed(ex, cancellationToken))
+            {
+                foreach (var item in toExtract) request.OriginalDocumentIds.Add(item.Attachment.Id);
+            }
+        }
+        // Files have moved from temporary storage. Only these final, server-resolved paths are valid for Codex.
+        foreach (var item in documentAttachments)
+        {
+            if (request.OriginalDocumentIds.Contains(item.Attachment.Id)) item.Attachment.ExtractionStatus = "original";
+        }
+        request.OriginalDocumentContext = ChatOriginalFiles.Prompt(documentAttachments.Where(item =>
+            request.OriginalDocumentIds.Contains(item.Attachment.Id)));
         foreach (var item in documentAttachments)
         {
             if (extractionIds.TryGetValue(item.Attachment.Id, out var extractionId)) item.Attachment.ExtractionId = extractionId;
@@ -242,20 +260,63 @@ public sealed class ChatSessionService : IChatSessionService
         }).ToList());
     }
 
-    public Task<ChatSessionDetailDto?> GetAsync(AuthenticatedUser user, string sessionId, CancellationToken cancellationToken, long? afterMessageId = null)
+    public async Task<List<ChatQuestionDto>?> QuestionsAsync(AuthenticatedUser user, string sessionId, long beforeMessageId, CancellationToken cancellationToken)
     {
-        var session = _db.Queryable<AiChatSession>().First(x => x.Id == sessionId && x.UserId == user.Id && !x.IsDeleted);
-        if (session == null) return Task.FromResult<ChatSessionDetailDto?>(null);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!await _db.Queryable<AiChatSession>().AnyAsync(x => x.Id == sessionId && x.UserId == user.Id && !x.IsDeleted)) return null;
+        // Project only the rail labels, never the assistant text, metadata or reasoning.
+        return await _db.Queryable<AiChatMessage>().Where(x => x.SessionId == sessionId && x.Role == "user" && x.Id < beforeMessageId)
+            .OrderBy(x => x.Id).Select(x => new ChatQuestionDto { Id = x.Id, Preview = SqlFunc.Substring(x.Content, 0, 120) })
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<ChatSessionDetailDto?> GetAsync(AuthenticatedUser user, string sessionId, CancellationToken cancellationToken, long? afterMessageId = null,
+        int? limit = null, long? beforeMessageId = null, long? fromMessageId = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var session = await _db.Queryable<AiChatSession>().FirstAsync(x => x.Id == sessionId && x.UserId == user.Id && !x.IsDeleted);
+        if (session == null) return null;
         var history = _db.Queryable<AiChatMessage>().Where(x => x.SessionId == session.Id);
         var after = afterMessageId.GetValueOrDefault();
-        var messages = history.Clone().WhereIF(after > 0, x => x.Id > after).OrderBy(x => x.Id).ToList();
+        long? previous = null;
+        List<AiChatMessage> messages;
+        var paged = limit.HasValue || beforeMessageId.HasValue || fromMessageId.HasValue;
+        if (paged)
+        {
+            var size = Math.Clamp(limit ?? 50, 1, 50);
+            if (fromMessageId is long from)
+            {
+                messages = await history.Clone().Where(x => x.Id >= from).OrderBy(x => x.Id).Take(size).ToListAsync(cancellationToken);
+                var predecessor = await history.Clone().Where(x => x.Id < from).OrderByDescending(x => x.Id)
+                    .Select(x => x.Id).FirstAsync();
+                if (predecessor > 0) previous = predecessor;
+            }
+            else
+            {
+                var before = beforeMessageId.GetValueOrDefault();
+                messages = await history.Clone().WhereIF(before > 0, x => x.Id < before)
+                    .OrderByDescending(x => x.Id).Take(size + 1).ToListAsync(cancellationToken);
+                if (messages.Count > size)
+                {
+                    previous = messages[^1].Id;
+                    messages.RemoveAt(size);
+                }
+                messages.Reverse();
+            }
+        }
+        else
+        {
+            // Keep full exports, existing clients and the incremental delivery protocol intact.
+            messages = await history.Clone().WhereIF(after > 0, x => x.Id > after).OrderBy(x => x.Id).ToListAsync(cancellationToken);
+        }
         var dto = new ChatSessionDetailDto
         {
             Id = session.Id,
             Title = session.Title,
             CreatedAt = session.CreatedAt,
             UpdatedAt = session.UpdatedAt,
-            MessageCount = after > 0 ? history.Count() : messages.Count,
+            MessageCount = after > 0 || paged ? await history.CountAsync() : messages.Count,
+            PreviousMessageId = previous,
             LastMessage = after > 0 ? string.Empty : messages.LastOrDefault()?.Content ?? string.Empty,
             MessagesAfterId = after > 0 ? after : null,
             ProjectId = session.CodeProjectId,
@@ -266,7 +327,7 @@ public sealed class ChatSessionService : IChatSessionService
             Preferences = DeserializeObject(session.PreferencesJson),
             Messages = messages.Select(x => new ChatSessionMessageDto { Id = x.Id, Role = x.Role, Content = x.Content, Thinking = x.Thinking, Citations = DeserializeValue(x.CitationsJson), Metadata = DeserializeValue(x.MetadataJson), CreatedAt = x.CreatedAt }).ToList()
         };
-        return Task.FromResult<ChatSessionDetailDto?>(dto);
+        return dto;
     }
 
     public Task<bool> RenameAsync(AuthenticatedUser user, string sessionId, string title, CancellationToken cancellationToken)

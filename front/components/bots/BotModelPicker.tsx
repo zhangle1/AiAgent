@@ -10,16 +10,17 @@ import type { BotModel, BotModelCatalog, BotRoom, BotSelection } from "@/lib/bot
 const effortLabel: Record<string, string> = {
   none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "超高", max: "最高",
 };
-export function useBotModels() {
+export function useBotModels(enabled = true) {
   const [catalog, setCatalog] = useState<BotModelCatalog>();
   const [error, setError] = useState("");
   const [version, setVersion] = useState(0);
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
     bots.models().then(value => { if (active) setCatalog(value); })
       .catch(e => { if (active) setError(e.message); });
     return () => { active = false; };
-  }, [version]);
+  }, [version, enabled]);
   return { catalog, error, retry: () => { setError(""); setCatalog(undefined); setVersion(v => v + 1); } };
 }
 export function selection(model?: BotModel): BotSelection {

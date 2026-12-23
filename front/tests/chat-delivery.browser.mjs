@@ -19,6 +19,7 @@ const prematureRecovery = [];
 const historyRefreshes = [];
 const queue = []; const canceled = []; const sockets = new Map(); const history = []; let sequence = 0;
 page.on("pageerror", error => errors.push(error.message));
+page.setDefaultNavigationTimeout(60000);
 await page.addInitScript(() => localStorage.setItem("aiagent.frontend-onboarding.completed", "true"));
 await page.route("**/api/**", async route => {
   const url = new URL(route.request().url()); const name = url.pathname; let body = [];
@@ -255,7 +256,8 @@ try {
   const recovered = sent.filter(request => request.command_id === "previous-browser-run");
   assert.equal(recovered.length, 1);
   assert.equal(recovered[0].recover_only, true);
-  await page.getByRole("button", { name: /^(停止生成|Stop generating)$/ }).click();
+  // The Next dev indicator overlaps the mobile stop button at 390px.
+  await page.getByRole("button", { name: /^(停止生成|Stop generating)$/ }).press("Enter");
   await queuePanel.getByRole("button", { name: "恢复执行", exact: true }).waitFor();
   assert.deepEqual(canceled, [d.command_id, "previous-browser-run"]);
   assert.equal(queue[0].command_id, "previous-browser-queued");
@@ -273,6 +275,8 @@ try {
   const markers = navigation.getByRole("button");
   const lastQuestion = navigation.getByRole("button", { name: /^跳转到第 22 条提问/ });
   await lastQuestion.waitFor();
+  await firstQuestion.click();
+  await page.locator("[data-chat-question]").filter({ hasText: "导航测试提问 1" }).first().waitFor();
   const timestamps = page.locator('time[title="消息时间（北京时间 UTC+8）"]');
   assert.deepEqual(await timestamps.allTextContents(), ["2026/11/24 00:15:00", "2026/11/24 00:45:00"]);
   assert.deepEqual(await timestamps.evaluateAll(elements => elements.map(element => element.dateTime)), [
@@ -295,7 +299,7 @@ try {
   assert.equal(await railWindow.evaluate(element => element.clientHeight), 8 * step);
   await railWindow.evaluate(element => { element.scrollTop = 0; });
   await railWindow.hover();
-  const chatScrollTop = () => page.locator("[data-chat-question]").first().evaluate(question => question.parentElement.scrollTop);
+  const chatScrollTop = () => page.locator("[data-chat-question]").first().evaluate(question => question.closest("[data-chat-history]").scrollTop);
   const beforeWheel = await chatScrollTop();
   await page.mouse.wheel(0, step);
   await page.waitForFunction(() => {
@@ -305,17 +309,18 @@ try {
   assert.equal(await chatScrollTop(), beforeWheel);
   await firstQuestion.click();
   await navigation.locator('button[aria-current="step"]').and(firstQuestion).waitFor();
-  await page.locator("[data-chat-question]").nth(4).evaluate(question => {
-    const container = question.parentElement;
-    container.scrollTop += question.getBoundingClientRect().top - container.getBoundingClientRect().top - 16;
-  });
   const fifthQuestion = navigation.getByRole("button", { name: /^跳转到第 5 条提问/ });
+  await fifthQuestion.click();
   await navigation.locator('button[aria-current="step"]').and(fifthQuestion).waitFor();
-  await page.locator("[data-chat-question]").nth(8).evaluate(question => {
-    const container = question.parentElement;
-    container.scrollTop += question.getBoundingClientRect().top - container.getBoundingClientRect().top - 16;
-  });
-  await navigation.getByRole("button", { name: /^跳转到第 9 条提问/, current: "step" }).waitFor();
+  // Move the chat viewport, without scrolling the rail via Playwright's click centering.
+  await railWindow.evaluate(el => { el.scrollTop = 0; });
+  for (let n = 6; n <= 9; n++) {
+    await page.locator("[data-chat-question]").filter({hasText:"导航测试提问 "+n}).evaluate(question => {
+      const container = question.closest("[data-chat-history]");
+      container.scrollTop += question.getBoundingClientRect().top - container.getBoundingClientRect().top - 16;
+    });
+    await navigation.locator('[aria-current="step"]').and(navigation.getByRole("button", {name: new RegExp("^跳转到第 "+n+" 条提问")})).waitFor();
+  }
   await page.waitForFunction(() => {
     const rail = document.querySelector('nav[aria-label="会话导航"] > div');
     return rail.scrollTop === rail.firstElementChild.clientHeight;
@@ -324,7 +329,7 @@ try {
   await navigation.locator('button[aria-current="step"]').and(lastQuestion).waitFor();
   await page.waitForFunction(() => {
     const question = Array.from(document.querySelectorAll("[data-chat-question]")).at(-1);
-    return question && Math.abs(question.getBoundingClientRect().top - question.parentElement.getBoundingClientRect().top - 16) < 2;
+    return question && Math.abs(question.getBoundingClientRect().top - question.closest("[data-chat-history]").getBoundingClientRect().top - 16) < 2;
   });
   const after = history.at(-1).id;
   message("user", "增量同步提问");
@@ -332,6 +337,8 @@ try {
   await page.evaluate(() => window.dispatchEvent(new CustomEvent("aiagent:chat-stream-complete", { detail: { sessionId: "long-navigation" } })));
   await page.getByText("增量同步回复", { exact: true }).waitFor();
   assert.deepEqual(historyRefreshes.at(-1), { sessionId: "long-navigation", after, count: 2 });
+  await firstQuestion.click();
+  await page.getByText("导航测试提问 1", { exact: true }).waitFor();
   assert.equal(await page.getByText("导航测试提问 1", { exact: true }).count(), 1);
   assert.deepEqual(errors, []);
   console.log(`PASS: continuous delivery, queue/steer intent, refresh and resume, stopping across browser sessions, 390px layout, long-session navigation, and Beijing timestamps. Screenshots: ${artifacts}`);

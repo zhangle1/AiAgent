@@ -1,0 +1,12 @@
+CREATE TABLE gm_targets(id varchar2(64) PRIMARY KEY, config clob NOT NULL, secret clob NOT NULL);
+CREATE TABLE gm_samples(id varchar2(64), t number(19), summary varchar2(4000), payload blob, PRIMARY KEY(id,t));
+CREATE TABLE gm_hosts(id varchar2(64 char), t number(19), received number(19), payload clob, PRIMARY KEY(id,t));
+CREATE TABLE gm_incidents(id varchar2(64), k varchar2(128 char), started number(19), ended number(19), payload clob, PRIMARY KEY(id,k,started));
+CREATE INDEX gm_recent ON gm_incidents(id,ended);
+CREATE TABLE gm_minutes(id varchar2(64), t number(19), active number(10), slow number(10), blocked number(10), longest number(10), samples number(10), gaps number(10), PRIMARY KEY(id,t));
+CREATE TABLE gm_audit(t number(19), action varchar2(4000), ip varchar2(80));
+CREATE TABLE gm_logs(digest varchar2(64) PRIMARY KEY, source varchar2(64 char), t number(19), payload clob);
+CREATE INDEX gm_logs_by_source ON gm_logs(source,t);
+CREATE TABLE gm_users(login varchar2(128) PRIMARY KEY, password_hash varchar2(512) NOT NULL, user_role varchar2(16) NOT NULL);
+CREATE TABLE gm_settings(setting_key varchar2(64) PRIMARY KEY, val number(10) NOT NULL);
+CREATE TABLE gm_preferences(setting_key varchar2(64) PRIMARY KEY, val varchar2(128) NOT NULL);

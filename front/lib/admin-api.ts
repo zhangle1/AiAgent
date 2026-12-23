@@ -5,7 +5,7 @@ export type AdminUser = { id: string; username: string; alias?: string | null; r
 export type AdminSession = SessionSummary & { user_id: string; username: string };
 export type { AdminUsageReport } from "./admin-usage-types";
 import type { AdminUsageReport, AdminUsageFilters } from "./admin-usage-types";
-import type { AdminHealthSnapshot } from "./admin-health-types";
+import type { AdminHealthHistory, AdminHealthSnapshot, HealthHistoryPeriod } from "./admin-health-types";
 
 export class AdminApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -26,8 +26,22 @@ export async function getAdminHealth(signal: AbortSignal) {
   return snapshot;
 }
 
+export async function getAdminHealthHistory(period: HealthHistoryPeriod, through: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ period });
+  if (through) query.set("through", through);
+  const result = await request<AdminHealthHistory>(`/api/v1/admin/health/history?${query}`, { signal });
+  if (result?.period !== period || !Array.isArray(result.periods)) throw new Error("健康度历史接口返回了无效数据。");
+  return result;
+}
+
 export function getAdminUsers() { return request<AdminUser[]>("/api/v1/admin/users"); }
-export function createAdminUser(payload: { username: string; alias?: string; password: string; project_ids: number[]; can_commit_code: boolean }) { return request<AdminUser>("/api/v1/admin/users", { method: "POST", body: JSON.stringify(payload) }); }
+type Permissions = { role: import("./auth-api").AccountRole; alias?: string; project_ids: number[]; can_commit_code: boolean };
+export function createAdminUser(payload: { username: string; password: string; role?: Permissions["role"] } & Omit<Permissions, "role">) {
+  return request<AdminUser>("/api/v1/admin/users", { method: "POST", body: JSON.stringify(payload) });
+}
+export function updateAdminUserPermissions(id: string, payload: Permissions) {
+  return request<AdminUser>(`/api/v1/admin/users/${encodeURIComponent(id)}/permissions`, { method: "PUT", body: JSON.stringify(payload) });
+}
 export function updateAdminUserAlias(userId: string, alias: string) { return request<{ ok: boolean }>(`/api/v1/admin/users/${encodeURIComponent(userId)}/alias`, { method: "PUT", body: JSON.stringify({ alias }) }); }
 export function updateAdminUserProjects(userId: string, projectIds: number[]) { return request<{ ok: boolean }>(`/api/v1/admin/users/${encodeURIComponent(userId)}/projects`, { method: "PUT", body: JSON.stringify({ project_ids: projectIds }) }); }
 export function updateAdminUserCodeCommitPermission(userId: string, canCommitCode: boolean) { return request<{ ok: boolean }>(`/api/v1/admin/users/${encodeURIComponent(userId)}/code-commit-permission`, { method: "PUT", body: JSON.stringify({ can_commit_code: canCommitCode }) }); }

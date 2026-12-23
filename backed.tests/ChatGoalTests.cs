@@ -261,7 +261,7 @@ function readBookDirectory(root) {
  });
  return walk(root).join('\n') + '\n' + fs.readFileSync(path.join(__dirname, 'Capacity.cs'), 'utf8');
 }
-let goal = null, turn = 0, scheduled = false, steers = 0, pendingSample = null;
+let goal = null, turn = 0, scheduled = false, steers = 0, pendingSample = null, ownsThread = false;
 const mode = () => fs.readFileSync(path.join(dir, 'mode'), 'utf8');
 const send = x => process.stdout.write(JSON.stringify(x) + '\n');
 const event = (method, params) => send({method, params});
@@ -274,7 +274,14 @@ require('readline').createInterface({input:process.stdin}).on('line', line => {
  const result = value => send({id:r.id, result:value});
  switch(r.method) {
  case 'initialize': result({}); break;
- case 'thread/start': case 'thread/resume': result({thread:{id:'persistent-thread'}}); break;
+ case 'thread/resume':
+   if ((mode()==='writer' && !ownsThread) || mode()==='external-writer') {
+     send({id:r.id,error:{code:-32600,message:'thread persistent-thread already has an active writer'}}); break;
+   }
+   result({thread:{id:'persistent-thread'}}); break;
+ case 'thread/start':
+   if (!p.ephemeral) ownsThread = true;
+   result({thread:{id:'persistent-thread'}}); break;
  case 'thread/sample':
    if(mode()==='sample-quiet'){result({sourceTurnId:p.expectedTurnId,text:'NO_PREDICTION'});break;}
    if (!turn) {send({id:r.id,error:{message:'The original worker owns this thread'}}); break;}

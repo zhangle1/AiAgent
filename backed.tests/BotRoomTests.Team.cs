@@ -20,10 +20,135 @@ public sealed partial class BotRoomTests
 {
     private readonly AuthenticatedUser guest = new("guest", "同事", "user");
 
+    private sealed class PresenceClock : TimeProvider
+    {
+        private long seconds;
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddSeconds(Interlocked.Read(ref seconds));
+        public void Advance(int amount) => Interlocked.Add(ref seconds, amount);
+    }
+
+    [Fact]
+    public void Presence_tracks_the_workspace_without_opening_chat_and_expires_without_a_stream()
+    {
+        AddContact();
+        var clock = new PresenceClock();
+        var events = new TeamEvents(clock);
+        var service = new BotService(db, new ProjectAccessService(db), provider, provider, NullLogger<BotService>.Instance,
+            new CodexModelPolicyService(db), provider, provider, events: events);
+        using var observer = service.Subscribe(user);
+        using var stranger = events.Subscribe("stranger", [999]);
+        Assert.True(observer.Reader.TryRead(out var connected));
+        Assert.Equal("activity", connected.Kind);
+        BotContact Contact() => Assert.Single(service.DirectoryFor(user, false).Contacts);
+        void Changed()
+        {
+            Assert.True(observer.Reader.TryRead(out var notice));
+            Assert.Equal("activity", notice.Kind);
+            Assert.False(observer.Reader.TryPeek(out _));
+            Assert.True(stranger.Reader.TryRead(out var shared));
+            Assert.Equal(new TeamEvents.Notice("activity"), shared);
+        }
+        _ = service.DirectoryFor(guest);
+        Assert.False(Contact().Online);
+        service.Heartbeat(guest);
+        Changed();
+        for (var elapsed = 30; elapsed < 300; elapsed += 30)
+        {
+            clock.Advance(30);
+            service.Heartbeat(guest, elapsed);
+            Assert.True(Contact().Online);
+            Assert.False(Contact().Idle);
+            Assert.False(observer.Reader.TryPeek(out _));
+        }
+        // Keep both observers active so that only the member under test goes idle.
+        service.Heartbeat(user);
+        events.Heartbeat("stranger", 0, null);
+        clock.Advance(30);
+        service.CheckPresence();
+        Changed();
+        Assert.True(Contact().Online && Contact().Idle);
+        service.Heartbeat(guest, 300);
+        _ = service.DirectoryFor(guest);
+        Assert.True(Contact().Idle);
+        Assert.False(observer.Reader.TryPeek(out _));
+        service.Heartbeat(guest, 0);
+        Changed();
+        service.Heartbeat(guest, 600);
+        Assert.False(Contact().Idle);
+        clock.Advance(119);
+        Assert.True(Contact().Online);
+        clock.Advance(1);
+        service.CheckPresence();
+        Changed();
+        Assert.False(Contact().Online || Contact().Idle);
+    }
+
+    [Fact]
+    public void Idle_tabs_keep_presence_while_connected_and_reconnecting_does_not_wake_the_user()
+    {
+        var clock = new PresenceClock();
+        var events = new TeamEvents(clock);
+        using var first = events.Subscribe("u", [1]);
+        events.Heartbeat("u", 0, "chat");
+        clock.Advance(301);
+        events.CheckPresence();
+        Assert.Equal(TeamEvents.State.Idle, events.PresenceSnapshot()["u"]);
+        events.Heartbeat("u", 301, "chat");
+        first.Dispose();
+        using var second = events.Subscribe("u", [1]);
+        Assert.Equal(TeamEvents.State.Idle, events.PresenceSnapshot()["u"]);
+        events.Heartbeat("u", 0, "chat");
+        events.Heartbeat("u", 302, "chat");
+        Assert.Equal(TeamEvents.State.Active, events.PresenceSnapshot()["u"]);
+        second.Dispose();
+        clock.Advance(120);
+        events.CheckPresence();
+        Assert.Empty(events.PresenceSnapshot());
+    }
+
     private void AddContact()
     {
         db.Insertable(new AiUser { Id = guest.Id, Username = guest.Username, Role = guest.Role }).ExecuteCommand();
         db.Insertable(new AiUserCodeProject { UserId = guest.Id, CodeProjectId = 1 }).ExecuteCommand();
+    }
+
+    [Fact]
+    public void Staff_see_each_others_activity_and_chat_without_a_common_project()
+    {
+        AddContact();
+        db.Deleteable<AiUserCodeProject>().Where(x => x.UserId == guest.Id).ExecuteCommand();
+        using var member = bots.Subscribe(guest);
+        using var admin = bots.Subscribe(user);
+        bots.Heartbeat(user, 0, "knowledge");
+        bots.Heartbeat(guest, 0, "settings");
+        var colleague = Assert.Single(bots.DirectoryFor(user).Contacts);
+        Assert.True(colleague.Online);
+        Assert.False(colleague.Admin);
+        Assert.Equal("设置", colleague.Activity);
+        Assert.Empty(colleague.Projects);
+        var owner = Assert.Single(bots.DirectoryFor(guest).Contacts);
+        Assert.True(owner.Admin);
+        Assert.Equal("知识库", owner.Activity);
+        Assert.Empty(owner.Projects);
+        Assert.Throws<BotError>(() => bots.Direct(user, new(1, guest.Id)));
+        var dm = bots.Direct(guest, new(0, user.Id));
+        Assert.Equal(0, dm.ProjectId);
+        Assert.Equal(dm.Id, bots.Direct(user, new(0, guest.Id)).Id);
+        bots.Send(user, dm.Id, new(Key(), "不需要项目"));
+        Assert.Equal("不需要项目", Assert.Single(bots.Detail(guest, dm.Id).Messages).Body);
+        Assert.Equal(dm.Id, Assert.Single(bots.Inbox(guest)).Id);
+        Assert.Equal(dm.Id, Assert.Single(bots.DirectoryFor(guest).Rooms).Id);
+        Assert.Throws<BotError>(() => bots.Detail(other, dm.Id));
+        Assert.Throws<BotError>(() => bots.Direct(user, new(0, user.Id)));
+        Assert.Null(bots.Claim());
+        while (member.Reader.TryRead(out _)) { }
+        bots.Heartbeat(user, 0, "team");
+        Assert.True(member.Reader.TryRead(out var changed));
+        Assert.Equal(new TeamEvents.Notice("activity"), changed);
+        bots.Heartbeat(user, 45, "chat");
+        Assert.Equal("团队聊天", Assert.Single(bots.DirectoryFor(guest).Contacts).Activity);
+        bots.Heartbeat(user, 0, "private URL");
+        Assert.Null(Assert.Single(bots.DirectoryFor(guest).Contacts).Activity);
     }
 
     [Fact]
@@ -43,6 +168,7 @@ public sealed partial class BotRoomTests
         {
             var contact = Assert.Single(bots.DirectoryFor(guest).Contacts);
             Assert.Equal("德民", Assert.Single(contact.ActiveProjects));
+            Assert.True(contact.OtherWork);
             Assert.Equal(1, contact.Sessions);
         }
         Assert.Equal(0, Assert.Single(bots.DirectoryFor(guest).Contacts).Sessions);
@@ -176,6 +302,7 @@ public sealed partial class BotRoomTests
         var group = bots.Create(user, new(Key(), 1, "协作组", "group", null, null, [a])).Id;
         bots.Send(user, group, new(Key(), "PRIVATE_HISTORY"));
         Assert.Throws<BotError>(() => bots.Detail(guest, group));
+        bots.Heartbeat(guest);
         Assert.Empty(bots.DirectoryFor(guest).Rooms);
         Assert.Throws<BotError>(() => bots.Direct(user, new(2, guest.Id)));
         var update = new BotGroupUpdate(1, [a,b], "none", [guest.Id]);
@@ -213,7 +340,7 @@ public sealed partial class BotRoomTests
         Assert.Empty(bots.Detail(guest, group).Messages);
         db.Deleteable<AiUserCodeProject>().Where(x => x.UserId == guest.Id).ExecuteCommand();
         Assert.Throws<BotError>(() => bots.Detail(guest, group));
-        Assert.Empty(bots.DirectoryFor(user).Contacts);
+        Assert.Empty(Assert.Single(bots.DirectoryFor(user).Contacts).Projects);
     }
 
     [Fact]

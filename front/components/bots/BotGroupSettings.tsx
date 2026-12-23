@@ -5,23 +5,29 @@ import { Users, X } from "lucide-react";
 import { bots } from "@/lib/bot-api";
 import type { BotContact, BotGroupSettings, BotRoom } from "@/lib/bot-types";
 import { BotAvatar } from "./BotAvatar";
+import { contactPresence } from "./contactPresence";
+import { useTeam } from "./TeamProvider";
 
 export function GroupFields({ project, choices, value, change }: {
   project: number;
   choices: BotRoom[]; value: BotGroupSettings; change: (settings: BotGroupSettings) => void;
 }) {
   const { members, replyTo, people = [] } = value;
-  const [contacts, setContacts] = useState<BotContact[]>([]);
+  const { open, loaded, directory } = useTeam();
+  const [snapshot, setSnapshot] = useState<BotContact[]>([]);
+  const live = open && loaded;
+  const contacts = (live ? directory.contacts : snapshot).filter(c => c.projects.includes(project));
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let current = true;
-    setContacts([]);
+    setSnapshot([]);
     setFailed(false);
-    bots.directory().then(d => {
-      if (current) setContacts(d.contacts.filter(c => c.projects.includes(project)));
+    if (live) return;
+    bots.contacts().then(contacts => {
+      if (current) setSnapshot(contacts);
     }).catch(() => { if (current) setFailed(true); });
     return () => { current = false; };
-  }, [project]);
+  }, [live, project]);
   function toggle(id: string, checked: boolean) {
     const next = checked ? [...members, id] : members.filter(m => m !== id);
     change({ ...value, members: next, replyTo: !checked && replyTo === id ? "none" : replyTo });
@@ -39,15 +45,15 @@ export function GroupFields({ project, choices, value, change }: {
         </label>)}</div>
     </fieldset>
     <fieldset>
-      <legend className="mb-1.5 font-medium text-slate-800">邀请项目联系人 · 已选 {people.length} 人</legend>
-      <p className="mb-2 leading-5 text-slate-500">成员可以发消息、查看加入后的附件和 @ Bot。仅群主可调整群成员。</p>
+      <legend className="mb-1.5 font-medium text-slate-800">邀请项目成员或客户 · 已选 {people.length} 人</legend>
+      <p className="mb-2 leading-5 text-slate-500">客户可查看入群后的消息和附件，也可 @ Bot。邀请客户不会授予项目权限。</p>
       <div className="max-h-44 space-y-1 overflow-auto">
-        {[...contacts, ...people.filter(id => !contacts.some(c => c.id === id)).map(id => ({ id, name: "原成员（不可用）", online: false }))].map(c =>
+        {[...contacts, ...people.filter(id => !contacts.some(c => c.id === id)).map(id => ({ id, name: "原成员（不可用）", online: false, customer: false }))].map(c =>
           <label key={c.id} className="flex cursor-pointer items-center gap-2 rounded-lg border p-2 has-[:checked]:border-blue-300 has-[:checked]:bg-blue-50">
             <input type="checkbox" aria-label={"邀请 " + c.name} checked={people.includes(c.id)}
               disabled={people.length >= 32 && !people.includes(c.id)}
               onChange={e => change({ ...value, people: e.target.checked ? [...people, c.id] : people.filter(i => i !== c.id) })}/>
-            <span className="truncate">{c.name}</span><span className={"ml-auto " + (c.online ? "text-emerald-600" : "text-slate-400")}>{c.online ? "在线" : "离线"}</span>
+            <span className="truncate">{c.name}</span>{c.customer && <span className="rounded bg-amber-50 px-1.5 text-xs text-amber-800">客户</span>}<span className={"ml-auto " + contactPresence(c).text}>{contactPresence(c).label}</span>
           </label>)}
         {!contacts.length && <p className="text-slate-500">{failed ? "联系人暂时不可用" : "暂无其他同项目用户"}</p>}
       </div>

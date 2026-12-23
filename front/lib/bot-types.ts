@@ -1,5 +1,8 @@
 import type { ChatFileAttachment, ChatImageAttachment } from "./chat-api";
-export type BotContact = { id: string; name: string; online: boolean; projects: number[]; activeProjects: string[]; sessions: number };
+export type BotContact = {
+  id: string; name: string; online: boolean; idle?: boolean; customer?: boolean; admin?: boolean;
+  projects: number[]; activeProjects: string[]; sessions: number; activity?: string | null; otherWork?: boolean;
+};
 export type BotDirectory = { contacts: BotContact[]; rooms: BotRoom[]; projects: { id: number; name: string }[] };
 export type TeamEvent = { kind: "ready" | "activity" | "progress" | "room" | "read"; id?: string; room?: BotRoom | null; version?: number };
 export type BotMedia = { images: ChatImageAttachment[]; files: ChatFileAttachment[] };
@@ -19,7 +22,11 @@ export type BotGroupSettings = Pick<BotRoom, "members" | "replyTo"> & { people?:
 export type BotLibrary = { templates: BotTemplate[]; models: { id: string; name: string }[]; rooms: BotRoom[] };
 export type BotCreate = Pick<BotRoom, "projectId" | "name" | "template" | "members"> & BotSelection & { role: string; clientId: string; replyTo?: string; people?: string[] };
 export type BotFile = { fileName: string; version: number; body: string; createdAt: string };
+export type BotRun = {
+  elapsedMs: number; model: string | null; effort: string | null; codex: boolean; toolCalls: number;
+};
 export type BotMessage = {
+  run?: BotRun | null;
   senderName: string | null; mine: boolean; attachments?: BotMedia | null;
   id: number; botId: string | null; parentId: number; retryOf: number; body: string; createdAt: string;
   model: string | null; effort: string | null;

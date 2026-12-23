@@ -7,7 +7,7 @@ internal static class ChatAttachmentPreparation
 {
     internal static async Task ResolveAsync(AuthenticatedUser user, ChatCompleteRequest request,
         IChatImageAttachmentService images, IChatFileAttachmentService files, ICodexModelPolicyService models,
-        IImageOcrPolicyService imagePolicy, CancellationToken cancellationToken, Knowledge.KnowledgeResourceService? books = null)
+        IImageOcrPolicyService imagePolicy, CancellationToken cancellationToken, Knowledge.KnowledgeResourceService? books = null, bool originalFiles = false)
     {
         if (request.HasBookSelection)
             request.BookChapters = (books ?? throw new InvalidOperationException("知识目录服务不可用。"))
@@ -25,7 +25,30 @@ internal static class ChatAttachmentPreparation
         {
             if (!isCodex) throw new InvalidOperationException("Document attachments are currently supported only when Codex local agent is selected.");
             var attachments = await files.ResolveLocalAttachmentsAsync(user, request.SessionId, request.DocumentAttachmentIds, cancellationToken);
-            request.ServerAttachmentContext = await files.ExtractContextAsync(attachments, cancellationToken);
+            if (!originalFiles)
+            {
+                request.ServerAttachmentContext = await files.ExtractContextAsync(attachments, cancellationToken);
+                return;
+            }
+            request.OriginalDocumentIds.Clear();
+            request.OriginalDocumentContext = string.Empty;
+            var extract = new List<ResolvedChatFileAttachment>();
+            foreach (var item in attachments)
+            {
+                if (ChatOriginalFiles.PreferOriginal(Path.GetExtension(item.LocalPath)))
+                    request.OriginalDocumentIds.Add(item.Attachment.Id);
+                else extract.Add(item);
+            }
+            try
+            {
+                request.ServerAttachmentContext = await files.ExtractContextAsync(extract, cancellationToken);
+            }
+            catch (Exception ex) when (ChatOriginalFiles.ConversionFailed(ex, cancellationToken))
+            {
+                // Preserve the entire selection if the combined text conversion failed.
+                request.ServerAttachmentContext = string.Empty;
+                foreach (var item in extract) request.OriginalDocumentIds.Add(item.Attachment.Id);
+            }
         }
     }
 }

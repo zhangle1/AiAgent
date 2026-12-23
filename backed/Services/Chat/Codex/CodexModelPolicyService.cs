@@ -56,7 +56,7 @@ public interface ICodexModelPolicyService
 public sealed class CodexModelPolicyService : ICodexModelPolicyService
 {
     private const string SettingKey = "codex_model_policy";
-    private const int BuiltinModelsVersion = 6;
+    private const int BuiltinModelsVersion = 7;
     private static readonly Regex ProfileNamePattern = new("^[A-Za-z0-9_-]{1,64}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly IReadOnlyList<string> SupportedReasoningEfforts = ["minimal", "none", "low", "medium", "high", "xhigh", "max"];
     private static readonly IReadOnlyList<string> StandardReasoningEfforts = ["low", "medium", "high", "xhigh", "max"];
@@ -64,6 +64,7 @@ public sealed class CodexModelPolicyService : ICodexModelPolicyService
     private static readonly IReadOnlyList<string> Gpt56ReasoningEfforts = ["minimal", "low", "medium", "high", "xhigh", "max"];
     private static readonly IReadOnlyList<CodexModelDefinition> BuiltinModels =
     [
+        new("gpt-6.3-astra", "GPT-6.3 Astra", "适合复杂编码、视觉设计与研究。", "gpt-6.3-astra", null, true, true, true, StandardReasoningEfforts),
         new("gpt-6.2-sol", "GPT-6.2 Sol", "适合日常编码、写作与多步骤任务。", "gpt-6.2-sol", null, true, true, true, StandardReasoningEfforts),
         new("gpt-6.2-astra", "GPT-6.2 Astra", "适合跨模块编码、复杂推理与长时间任务。", "gpt-6.2-astra", null, true, true, true, StandardReasoningEfforts),
         new("gpt-6-astra", "GPT-6 Astra", "适合高难度端到端编码、推理与复杂工作流。", "gpt-6-astra", null, true, true, true, StandardReasoningEfforts),
@@ -232,6 +233,8 @@ public sealed class CodexModelPolicyService : ICodexModelPolicyService
                     if (!allowed.Contains(modelId, StringComparer.Ordinal)) allowed.Add(modelId);
                 }
             }
+            if (builtinModelsVersion < 7 && !allowed.Contains("gpt-6.3-astra", StringComparer.Ordinal))
+                allowed.Add("gpt-6.3-astra");
             builtinModelsVersion = Math.Max(builtinModelsVersion, BuiltinModelsVersion);
             if (allowed.Count == 0) return fallback;
             var rawEfforts = raw.AllowedReasoningEfforts is { Count: > 0 } ? raw.AllowedReasoningEfforts : SupportedReasoningEfforts;
@@ -350,6 +353,8 @@ public sealed class CodexModelPolicyService : ICodexModelPolicyService
         }
         return models;
     }
+
+    internal static bool IsBuiltinModel(string id) => BuiltinModels.Any(m => m.Id == id);
 
     private static CodexModelDefinition? FindModel(StoredPolicy policy, string? id) =>
         GetAllModels(policy.ProfileModels).FirstOrDefault(item => string.Equals(item.Id, id, StringComparison.Ordinal));

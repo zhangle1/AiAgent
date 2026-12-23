@@ -56,9 +56,9 @@ public sealed partial class ChatFileAttachmentService : IChatFileAttachmentServi
     {
         PruneExpired();
         if (file == null || file.Length <= 0) throw new InvalidOperationException("Attachment file is empty.");
-        if (file.Length > MaxFileBytes) throw new InvalidOperationException($"Attachment exceeds the {MaxFileBytes / 1024 / 1024} MB limit.");
-
         var extension = Path.GetExtension(file.FileName ?? string.Empty).ToLowerInvariant();
+        var limit = MaxFileBytes(extension);
+        if (file.Length > limit) throw new InvalidOperationException($"文件超过 {limit / 1024 / 1024} MiB 上限。");
         var definition = GetDefinition(extension) ?? throw new InvalidOperationException("Only PDF, DOC/DOCX, Excel (XLS/XLT/XLSX/XLSM/XLSB/XLTX/XLTM), PPT/PPTX, HTML, Markdown, TXT, CSV, ZIP, RAR, and DLL files are supported.");
         Directory.CreateDirectory(RootPath);
         var id = Guid.NewGuid().ToString("N");
@@ -70,10 +70,10 @@ public sealed partial class ChatFileAttachmentService : IChatFileAttachmentServi
             await using (var source = file.OpenReadStream())
             await using (var target = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
             {
-                await CopyWithLimitAsync(source, target, MaxFileBytes, cancellationToken);
+                await CopyWithLimitAsync(source, target, limit, cancellationToken);
                 await target.FlushAsync(cancellationToken);
             }
-            ValidateStoredFile(tempPath, definition);
+            ValidateStoredFile(tempPath, definition, original: ChatOriginalFiles.PreferOriginal(extension));
             File.Move(tempPath, targetPath);
         }
         catch
@@ -106,6 +106,8 @@ public sealed partial class ChatFileAttachmentService : IChatFileAttachmentServi
                 if (attachment != null) _attachments.TryAdd(id, attachment);
             }
             if (attachment == null || !string.Equals(attachment.UserId, user.Id, StringComparison.Ordinal)) throw new InvalidOperationException("Document attachment was not found or is no longer available.");
+            if (attachment.PersistentSessionId is { } bound && bound != sessionId)
+                throw new InvalidOperationException("Document attachment belongs to a different chat session.");
             if (!File.Exists(attachment.Path))
             {
                 _attachments.TryRemove(id, out _);
@@ -254,9 +256,9 @@ public sealed partial class ChatFileAttachmentService : IChatFileAttachmentServi
         }
     }
 
-    private static void ValidateStoredFile(string path, FileDefinition definition)
+    private static void ValidateStoredFile(string path, FileDefinition definition, bool original = false)
     {
-        if (definition.Extension is ".zip" or ".rar") ValidateArchive(path, definition.Extension);
+        if (definition.Extension is ".zip" or ".rar") ValidateArchive(path, definition.Extension, original);
         if (definition.Extension == ".dll") _ = ReadDllText(path, CancellationToken.None);
         using var stream = File.OpenRead(path);
         Span<byte> header = stackalloc byte[HeaderLength];
@@ -266,7 +268,7 @@ public sealed partial class ChatFileAttachmentService : IChatFileAttachmentServi
         var rawBiff = definition.Extension is ".xls" or ".xlt" && count >= 4
             && header[0] == 0x09 && header[1] is 0x00 or 0x02 or 0x04;
         if (definition.IsLegacyOffice && !rawBiff && (count < 8 || !header[..8].SequenceEqual(new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 }))) throw new InvalidOperationException("The file is not a valid legacy Office document.");
-        if (definition.IsModernOffice) ValidateOfficePackage(path, definition.Extension);
+        if (definition.IsModernOffice) ValidateOfficePackage(path, definition.Extension, original);
         if (definition.Extension == ".epub")
         {
             using var package = new DocumentPackage(path);
@@ -275,12 +277,22 @@ public sealed partial class ChatFileAttachmentService : IChatFileAttachmentServi
         if (definition.IsText) _ = ReadUtf8Async(path, CancellationToken.None).GetAwaiter().GetResult();
     }
 
-    private static void ValidateOfficePackage(string path, string extension)
+    private static void ValidateOfficePackage(string path, string extension, bool original)
     {
         try
         {
             using var archive = ZipFile.OpenRead(path);
-            if (archive.Entries.Count is 0 or > 2000 || archive.Entries.Sum(entry => entry.Length) > 100L * 1024 * 1024) throw new InvalidOperationException("Office package is too large to inspect safely.");
+            long remaining = (original ? 512L : 100L) * 1024 * 1024;
+            if (archive.Entries.Count is 0 or > 2000) throw new InvalidOperationException("Office 文件条目数量超出限制。");
+            foreach (var entry in archive.Entries)
+            {
+                var name = entry.FullName.Replace('\\', '/');
+                if (name.StartsWith('/') || name.Contains(':') || name.Split('/').Contains("..") ||
+                    (entry.ExternalAttributes >> 16 & 0xf000) == 0xa000 || entry.Length < 0 || entry.Length > remaining ||
+                    (entry.Length > MaxEntryBytes && entry.Length / 300 > entry.CompressedLength))
+                    throw new InvalidOperationException("Office 文件包含不安全路径或解压量过大。");
+                remaining -= entry.Length;
+            }
             var required = extension switch { ".docx" => "word/document.xml", ".xlsx" or ".xlsm" or ".xltx" or ".xltm" => "xl/workbook.xml", ".xlsb" => "xl/workbook.bin", ".pptx" => "ppt/presentation.xml", _ => string.Empty };
             if (string.IsNullOrWhiteSpace(required) || archive.GetEntry("[Content_Types].xml") == null || archive.GetEntry(required) == null) throw new InvalidOperationException("The file is not a valid Office Open XML package.");
         }
@@ -354,7 +366,14 @@ public sealed partial class ChatFileAttachmentService : IChatFileAttachmentServi
         ".json" or ".jsonl" or ".xml" or ".yaml" or ".yml" => new FileDefinition(extension, "text/plain", "ready", false, false, false, true),
         _ => null
     };
-    private long MaxFileBytes => Math.Clamp(_configuration.GetValue<long?>("ChatFileAttachments:MaxFileBytes") ?? 20L * 1024 * 1024, 1024 * 1024, 20L * 1024 * 1024);
+    private long MaxFileBytes(string extension)
+    {
+        var original = ChatOriginalFiles.PreferOriginal(extension);
+        var ceiling = (original ? 100L : 20L) * 1024 * 1024;
+        var configured = original ? _configuration.GetValue<long?>("ChatFileAttachments:MaxOriginalFileBytes") : null;
+        return Math.Clamp(configured ?? _configuration.GetValue<long?>("ChatFileAttachments:MaxFileBytes") ?? ceiling,
+            1024 * 1024, ceiling);
+    }
     private int MaxFilesPerTurn => Math.Clamp(_configuration.GetValue<int?>("ChatFileAttachments:MaxFilesPerTurn") ?? 4, 1, 4);
     private int MaxCharactersPerFile => Math.Clamp(_configuration.GetValue<int?>("ChatFileAttachments:MaxCharactersPerFile") ?? 40_000, 1_000, 40_000);
     private int MaxTotalExtractedCharacters => Math.Clamp(_configuration.GetValue<int?>("ChatFileAttachments:MaxTotalExtractedCharacters") ?? 120_000, 1_000, 120_000);

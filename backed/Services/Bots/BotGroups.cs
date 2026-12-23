@@ -93,7 +93,7 @@ public sealed partial class BotService
     private static bool CurrentMember(AiBotRoom room, AiBotEntry turn) =>
         room.Id == turn.BotId || (MemberIds(room).Contains(turn.BotId) && turn.ParentId > Boundary(room, turn.BotId!));
 
-    private BotMessage[] Messages(AiBotRoom room, AiBotRoom[] members, List<AiBotEntry> rows, string viewer)
+    private BotMessage[] Messages(AiBotRoom room, AiBotRoom[] members, List<AiBotEntry> rows, string viewer, bool customer)
     {
         var authors = members.ToDictionary(m => m.Id, m => new { m.Name, m.Template });
         var former = rows.Select(x => x.BotId).OfType<string>().Except(authors.Keys).ToArray();
@@ -108,12 +108,16 @@ public sealed partial class BotService
         return rows.Take(80).Reverse().Select(x =>
         {
             var author = x.BotId == null ? null : authors.GetValueOrDefault(x.BotId);
+            var (trace, run) = ReadProgress(x.Progress, x.State, customer);
+            // Only completed built-in Codex turns have an unambiguous public model ID in legacy history.
+            var hideConfig = customer && !(run == null && x.State == "completed" && IsCodex(x.Model) &&
+                Chat.CodexModelPolicyService.IsBuiltinModel(x.Model![CodexPrefix.Length..]));
             return new BotMessage(x.Id, x.BotId, x.ParentId, x.RetryOf, x.State, x.Body, Utc(x.CreatedAt),
-                x.Model, x.Effort, author?.Name, author?.Template,
+                hideConfig ? null : x.Model, hideConfig ? null : x.Effort, author?.Name, author?.Template,
                 viewer == room.UserId && (x.State is "failed" or "stopped" or "uncertain") && CurrentMember(room, x),
-                x.Progress == null ? [] : JsonSerializer.Deserialize<string[]>(x.Progress) ?? [],
+                trace,
                 x.BotId == null ? labels.GetValueOrDefault(x.SenderId ?? room.UserId, "群成员") : null,
-                (x.SenderId ?? room.UserId) == viewer, ReadAttachments(x));
+                (x.SenderId ?? room.UserId) == viewer, ReadAttachments(x), run);
         }).ToArray();
     }
 }

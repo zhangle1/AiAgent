@@ -1,12 +1,20 @@
 # AiAgent 开发与 Agent 协作说明
 
+SQL Server 诊断由 `POST /api/v1/performance-monitor/diagnostics/dba` 按需运行。仅查询已保存实例的单个授权数据库。通过 Storage 登记在途诊断，暂停、移除、修改实例时取消。不得在监测连接中自动创建或控制 XE、开启 Query Store 或执行索引变更。仅管理员可查看 XE 安装脚本和请求独立模型。模型、聊天草稿使用脱敏编号和指标，禁发 SQL、库表名、原始 XML 和连接。见[接入及验收](docs/performance-monitor.md#sql-server-诊断)。
+
+性能监测直接运行于 AiAgent，见 [功能和部署](docs/performance-monitor.md)。SQL 采集与监测主库独立于平台数据库。实例绑定 AiAgent 项目，读取、诊断、回放及导出重验项目权限。未分配的旧实例对员工可见。暂停需持久化并取消在途采样，不能自动恢复。SQL Server 活动会话和近期已完成的缓存 SQL 分开存储及展示，缓存语句不能计入活动、阻塞和长请求。SQL Server 按勾选数据库参数化过滤，采集连接强制加密，TrustServerCertificate 默认关闭，按实例保存，变更时须重输密码。所有查询和导出复用 AiAgent 员工账号，配置和日志导入仅管理员，客户角色不可访问。探针只凭独立密钥写入样本。Markdown 交接限定于当前已登录前端会话与新聊天编号，只有显式发送才调用聊天模型。验证使用隔离主库和合成 SQL。
+
+图像设计入口为 `/image-studio`，见 [工作台说明与验证](docs/image-studio.md)。画布、缩略图与导出共用工程模型，AI 仅预览类型受限的操作，按文档与版本确认。仓库操作按项目、用户、仓库重验权限，设计交付只提交选中路径，保留原索引与工作区。测试使用临时裸仓和受控模型事件。
+
 修改 Web Bot 模板、房间投递、群成员与默认回复、记忆或巡视时，先读 [网页 Bot 执行流程与隔离测试](docs/web-bots.md)。个人 Bot 按本人和项目隔离。团队群由群主邀请同项目联系人，消息、进度、图片按项目权限和最新加入边界授权。共享群不读取个人长期记忆、日志和私人任务。普通会话分享、Git 导出及个人记忆不得读取 Bot 记录。群消息先按发送者查重复编号，再核对群版本和收件人。
 
 修改系统健康度权限、投递指标或 Worker 调度和关停时，先读 [系统健康度](docs/admin-health.md) 的统计口径和生命周期约束。
 
 聊天项目选择统一经 `KnowledgeChatHome.changeProject`：已有 session 更换或解除项目须确认后导航到带唯一 new 参数的新聊天，不能原地修改旧会话项目。空白聊天直接选择；桌面和移动端共用此逻辑。
 
-聊天会话导航由 `ChatMessageNavigation` 在聊天记录左侧渲染，每条用户提问对应一个刻度。窗口最多显示 8 个等距刻度，可独立滚动，当前提问越过窗口边缘时自动跟随。定位与高亮限定在聊天滚动容器，使用消息 ID 匹配，不改变发送、重试和会话恢复协议。预览按普通文本渲染，支持键盘聚焦、Esc 关闭及减少动画偏好。
+项目聊天由 `ChatTimeline` 按消息 ID 分页和测量动态高度，首屏及翻页最多 50 条，流式增量同步保留 `after_message_id` 语义。按 ID 合并历史时保留阅读锚点和本地未完成消息。画布、图像工作台等未传分页参数的调用仍可读取完整会话。详见 [聊天消息与历史分页](docs/chat-message-delivery.md)。
+
+聊天会话导航由 `ChatMessageNavigation.tsx` 中的 `QuestionRail` 在聊天记录左侧渲染，每条用户提问对应一个刻度。窗口最多显示 8 个等距刻度，可独立滚动，当前提问越过窗口边缘时自动跟随。定位与高亮限定在聊天滚动容器，使用消息 ID 匹配，不改变发送、重试和会话恢复协议。预览按普通文本渲染，支持键盘聚焦、Esc 关闭及减少动画偏好。
 
 聊天回复卡片固定按 `Asia/Shanghai` 显示时间。历史消息的 `created_at` 无时区后缀时按数据库存储的 UTC 解析，有后缀时按原偏移解析。
 
@@ -130,7 +138,7 @@ front (Next.js) → /api rewrite → backed (.NET 9 API)
 
 - Codex 基础诊断默认记录到本人会话；阶段与服务端生成的诊断编号贯穿 CLI、WebSocket/SSE 和历史记录。仅记录固定分类及允许的元数据，运行账号与实际路径只进服务器日志；CLI metadata 警告不决定终态。修改诊断、失败映射或持久化时参见 `docs/codex-runtime-diagnostics.md`，验证脱敏、取消、真实协议终态及用户归属。
 
-- Codex 模型目录与分版本升级由 `CodexModelPolicyService` 管理。目录版本 6 为旧策略启用 `gpt-6.2-sol` 和 `gpt-6.2-astra`，保留默认模型、聊天切换权限及旧模型的启用状态；新模型沿用 `low/medium/high/xhigh/max` 推理等级，前端从策略接口获取模型与推理等级。
+- Codex 模型目录与分版本升级由 `CodexModelPolicyService` 管理。目录版本 7 为旧策略启用 `gpt-6.3-astra`，保留默认模型、聊天切换权限及旧模型的启用状态。该模型支持 `low/medium/high/xhigh/max` 推理等级，前端从策略接口获取模型与推理等级。
 
 - Target framework：`.NET 9`。
 - 使用 Furion Dynamic API；领域入口通常位于 `backed/Services/<Domain>/*AppService.cs`。
@@ -182,7 +190,7 @@ front (Next.js) → /api rewrite → backed (.NET 9 API)
 - 聊天可视化第一版是发送前的显式文本组合，位于 `front/lib/chat-visualization.ts` 与独立工具栏；只在普通聊天提交时应用，重试直接使用已保存消息，不重复包装或改变 `ChatStreamProvider` 协议。嵌入式编辑器不启用。Mermaid 使用现有 strict 渲染，Markdown 的 pre 组件身份须稳定。此模式的只读描述是模型提示，不是额外权限隔离。
 - 图形及 Git 来源在独立弹窗确认后生效；切换项目或会话清空提交选择。Git 历史接口先验证项目访问权及仓库归属，仅分页读取本地 HEAD（每页 50 条），不 fetch、不切换分支；最多 20 条提交元数据作为不可信来源文本随消息保存，不表示已审阅代码差异。
 
-- AppSidebar 使用 56px 图标栏与独立模块内容面板。桌面展开默认 296px，可拖动右边缘或用键盘调整至 240–520px，偏好保存在当前浏览器。AuthGate 与侧栏通过同一 CSS 变量同步宽度和内容缩进。收起仅隐藏桌面内容面板，移动端抽屉保留完整内容；保留全局 Ctrl / ⌘ + K、sidebar-toggle 与 mobile-drawer 事件及项目/会话操作。桌面置顶与常规会话行共用标题浮窗，通过 Portal 显示完整标题、所属项目和更新时间。
+- AppSidebar 使用 56px 图标栏与独立模块内容面板。性能监测页的内容面板直接显示监测菜单。知识中心和任务中心归入研发工作台，在这两个页面保留研发工作台的二级导航。桌面展开默认 296px，可拖动右边缘或用键盘调整至 240–520px，偏好保存在当前浏览器。AuthGate 与侧栏通过同一 CSS 变量同步宽度和内容缩进。收起仅隐藏桌面内容面板，移动端抽屉保留完整内容；保留全局 Ctrl / ⌘ + K、sidebar-toggle 与 mobile-drawer 事件及项目/会话操作。桌面置顶与常规会话行共用标题浮窗，通过 Portal 显示完整标题、所属项目和更新时间。
 
 - 聊天失败的 20 秒自动查询由 `ChatStreamProvider` 管理，复用同一 stream ID 和原始请求快照；`ChatRetryNotice` 随失败回复显示。关闭失败回复时同时移除本地流和对应恢复指针，保留原提问与服务端诊断。重试必须先结束旧请求，停止与成功不能安排重试；错误事件不能广播成功完成事件。
 - 原型 PSD 导出逻辑位于 `front/lib/prototype-psd.ts`。导出 iframe 禁止脚本，仅允许同源 DOM 读取，不得同时开启 `allow-scripts`；PSD 缓存必须随 HTML 变化失效。图层为区域像素图层，不得标为原生可编辑文字。

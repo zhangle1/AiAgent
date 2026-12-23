@@ -6,9 +6,13 @@ import { Menu } from "lucide-react";
 import { getAuthStatus, type AuthStatus } from "@/lib/auth-api";
 import { buildLoginRedirect } from "@/lib/auth-redirect";
 import { ChatStreamProvider } from "@/components/chat/ChatStreamProvider";
+import { PerformanceChatDraftProvider } from "@/components/performance-monitor/PerformanceChatDraft";
 import { AppSidebar } from "@/components/layout/AppSidebar";
 import { TeamProvider } from "@/components/bots/TeamProvider";
 import { TeamWindow } from "../bots/TeamWindow";
+import dynamic from "next/dynamic";
+
+const CustomerChat = dynamic(() => import("../bots/CustomerChat").then(m => m.CustomerChat), { ssr: false });
 
 const DEFAULT_SIDEBAR_WIDTH = 296;
 const MIN_SIDEBAR_WIDTH = 240;
@@ -23,7 +27,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const pathname = usePathname() ?? "/";
   const router = useRouter();
   const isAuthPage = pathname === "/login" || pathname === "/register";
-  const isPublicPrototypePage = pathname === "/prototype-share";
+  const isPublicSharePage = pathname === "/prototype-share" || /^\/chat-share\/[^/]+$/.test(pathname);
   const isDashboardWorkspace = /^\/dashboard-applications\/[^/]+$/.test(pathname);
   const [ready, setReady] = useState(false);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
@@ -32,7 +36,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setReady(false);
-    if (isAuthPage || isPublicPrototypePage) { setAuthStatus(null); return; }
+    if (isAuthPage || isPublicSharePage) { setAuthStatus(null); return; }
     let current = true;
     const requireLogin = () => {
       if (!current) return;
@@ -42,11 +46,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
     void getAuthStatus().then((status) => {
       if (!current) return;
       if (!status.authenticated) { requireLogin(); return; }
+      if (status.role === "customer" && (pathname !== "/chat" || window.location.search)) router.replace("/chat");
       setAuthStatus(status);
       setReady(true);
     }).catch(requireLogin);
     return () => { current = false; };
-  }, [isAuthPage, isPublicPrototypePage, pathname, router]);
+  }, [isAuthPage, isPublicSharePage, pathname, router]);
 
   useEffect(() => {
     const toggleSidebar = () => setSidebarCompact((current) => !current);
@@ -63,15 +68,18 @@ export function AuthGate({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  if (isAuthPage || isPublicPrototypePage) return <>{children}</>;
+  if (isAuthPage || isPublicSharePage) return <>{children}</>;
   const loading = <main className="flex min-h-screen items-center justify-center text-sm text-zinc-500">正在验证登录状态…</main>;
   if (!authStatus?.authenticated) return loading;
+  if (authStatus.role === "customer") return <TeamProvider key={authStatus.user_id ?? authStatus.username} customer>
+    <CustomerChat account={authStatus.alias || authStatus.username || "客户"}/>
+  </TeamProvider>;
   const contentHeight = pathname === "/chat" ? "chat-viewport" : "min-h-screen";
   const layoutStyle = { "--workspace-sidebar-width": `${sidebarWidth}px` } as CSSProperties;
   // Keep active streams mounted during protected-page navigation and begin recovery only after login.
   let content: ReactNode = loading;
   if (ready) {
-    content = isDashboardWorkspace || pathname === "/runtime-test" ? children : <div className="contents" style={layoutStyle}>
+    content = isDashboardWorkspace || pathname === "/runtime-test" || pathname === "/image-studio" ? children : <div className="contents" style={layoutStyle}>
       <AppSidebar compact={sidebarCompact} authStatus={authStatus}
         resizeHandle={!sidebarCompact && <SidebarResizeHandle width={sidebarWidth} onResize={setSidebarWidth} />} />
       {pathname !== "/chat" && <MobileWorkspaceLauncher />}
@@ -80,8 +88,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }
   return <ChatStreamProvider key={authStatus.user_id ?? authStatus.username}>
     <TeamProvider>
-      {content}
-      {!isDashboardWorkspace && pathname !== "/runtime-test" && <TeamWindow/>}
+      <PerformanceChatDraftProvider>{content}</PerformanceChatDraftProvider>
+      {!isDashboardWorkspace && pathname !== "/runtime-test" && pathname !== "/image-studio" && <TeamWindow/>}
     </TeamProvider>
   </ChatStreamProvider>;
 }

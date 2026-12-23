@@ -47,7 +47,10 @@ async function openTab(guest = false) {
     else if (pathname.endsWith("/sessions/list")) json = { sessions: [] };
     else if (pathname.endsWith("/project-preferences")) json = { preferences: [] };
     else if (pathname.endsWith("/sidebar-preference")) json = { project_sort_mode: "recent" };
-    else if (pathname.endsWith("/settings")) json = { ui: { preferred_agent: "none" }, catalog: { services: { llm: { profiles: [] } } } };
+    else if (pathname.endsWith("/settings")) json = {
+      ui: { preferred_agent: "none" },
+      catalog: { services: { llm: { profiles: [] }, embedding: { profiles: [] }, search: { profiles: [] } } },
+    };
     else if (pathname.endsWith("/codex-model-policy")) json = { models: [], allowed_model_ids: [], allowed_reasoning_efforts: [] };
     await route.fulfill({ json });
   });
@@ -401,6 +404,44 @@ try {
   const owner = page.getByRole("region", { name: "团队会话", exact: true });
   const ownerList = page.getByRole("region", { name: "团队会话列表" });
   await page.waitForFunction(() => window.teamFrames.includes("ready"));
+  // A signed-in workspace publishes presence even if the chat launcher is never
+  // clicked and the reverse proxy is unable to stream SSE to this browser.
+  const peerStatus = ownerList.getByRole("button", { name: /同事/ });
+  await peerStatus.getByText("离线", { exact: true }).waitFor();
+  await openTab(true);
+  await page.route("**/api/v1/bots/events", route => route.abort());
+  await page.clock.install();
+  const heartbeat = () => page.waitForResponse(r => r.url().endsWith("/bots/heartbeat") && r.ok());
+  const advance = async seconds => {
+    assert.ok((await fetch(api + "/fixture-time/" + seconds, { method: "POST" })).ok);
+  };
+  const initialBeat = heartbeat();
+  await page.goto(base + "/settings");
+  await initialBeat;
+  await page.getByLabel("打开团队聊天").waitFor();
+  await peerStatus.getByText("在线 · 设置", { exact: true }).waitFor({ timeout: 5000 });
+  for (let seconds = 30; seconds <= 300; seconds += 30) {
+    await advance(30);
+    const next = heartbeat();
+    // Cross the timer boundary even when the simulated clock rounds down a fractional tick.
+    await page.clock.fastForward(30100);
+    assert.ok((await next).request().postDataJSON().idleSeconds >= seconds - 1);
+    if (seconds < 300) assert.ok(await peerStatus.getByText("在线 · 设置", { exact: true }).isVisible());
+  }
+  await peerStatus.getByText("待机", { exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(await page.getByRole("dialog", { name: "团队聊天" }).count(), 0);
+  if (process.env.BOT_SCREENSHOTS) await ownerPage.screenshot({ path: path.join(process.env.BOT_SCREENSHOTS, "team-idle.png") });
+  const wake = heartbeat();
+  await page.mouse.move(431, 123);
+  assert.equal((await wake).request().postDataJSON().idleSeconds, 0);
+  await peerStatus.getByText("在线 · 设置", { exact: true }).waitFor({ timeout: 5000 });
+  await page.close();
+  await advance(121);
+  await peerStatus.getByText("离线", { exact: true }).waitFor({ timeout: 5000 });
+  page = ownerPage;
+  const restored = heartbeat();
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await restored;
   await click("新建团队群组");
   const form = page.getByRole("dialog", { name: "新建群组" });
   await form.getByLabel("群所属项目").selectOption("1");
@@ -415,6 +456,7 @@ try {
   await page.goto(base + "/chat");
   await page.waitForFunction(() => window.teamFrames.includes("ready"));
   await page.getByLabel("打开团队聊天").waitFor();
+  await peerStatus.getByText("在线 · 项目聊天", { exact: true }).waitFor({ timeout: 5000 });
   await owner.getByLabel("聊天草稿").fill("今天核对 **生产进度**");
   await owner.getByRole("button", { name: "发送", exact: true }).click();
   await page.getByLabel("团队聊天有未读消息").waitFor({ timeout: 5500 });
@@ -445,7 +487,7 @@ try {
   await owner.locator("strong").filter({ hasText: "群组附件" }).waitFor();
   await owner.locator('img[src*="/entries/"]').first().evaluate(img => img.decode());
   await screenshot("team-chat");
-  await guestList.getByText("在线", { exact: true }).waitFor();
+  await guestList.getByText("在线 · 团队聊天", { exact: true }).waitFor();
   const started = Date.now();
   assert.ok((await fetch(api + "/fixture-task/start", { method: "POST" })).ok);
   await guestList.getByText(/德民 · 1 个运行会话/).waitFor({ timeout: 5000 });
@@ -458,11 +500,11 @@ try {
   await guest.getByLabel("聊天草稿").fill("联系人私聊");
   const sentAt = Date.now();
   await guest.getByRole("button", { name: "发送", exact: true }).click();
-  const incoming = ownerList.getByRole("button", { name: /同事 · 德民/ });
+  const incoming = ownerList.getByRole("button", { name: /同事 · 私聊/ });
   await incoming.getByLabel("未读").waitFor({ timeout: 4500 });
   const messageDelay = Date.now() - sentAt;
   await owner.getByRole("heading", { name: "生产协作" }).first().waitFor();
-  assert.match(await ownerList.getByRole("button", { name: / · 德民/ }).first().innerText(), /同事/);
+  assert.match(await ownerList.getByRole("button", { name: / · (德民|私聊)/ }).first().innerText(), /同事/);
   if (process.env.BOT_SCREENSHOTS) await ownerPage.screenshot({ path: path.join(process.env.BOT_SCREENSHOTS, "team-unread.png") });
   await ownerList.getByLabel("搜索团队会话").fill("生产");
   assert.equal(await incoming.count(), 0);
@@ -493,7 +535,7 @@ try {
   await guest.getByLabel("聊天草稿").fill("再确认排产");
   await guest.getByRole("button", { name: "发送", exact: true }).click();
   await ownerList.getByRole("button", { name: /生产协作/ }).getByLabel("未读").waitFor();
-  assert.match(await ownerList.getByRole("button", { name: / · 德民/ }).first().innerText(), /生产协作/);
+  assert.match(await ownerList.getByRole("button", { name: / · (德民|私聊)/ }).first().innerText(), /生产协作/);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(() => {
     const view = document.querySelector('[aria-label="团队会话"] [data-chat-question]')?.parentElement;
@@ -516,7 +558,7 @@ try {
   await owner.getByRole("button", { name: "发送", exact: true }).click();
   await page.waitForFunction(n => window.teamFrames.filter(kind => kind === "ready").length > n, readyCount, { timeout: 8000 });
   await guestList.getByText("离线补收").waitFor({ timeout: 3000 });
-  const recovered = guestList.getByRole("button", { name: /fixture · 德民/ });
+  const recovered = guestList.getByRole("button", { name: /fixture · 私聊/ });
   await recovered.getByLabel("未读").waitFor();
   await recovered.click();
   await guest.getByText("离线补收", { exact: true }).waitFor();

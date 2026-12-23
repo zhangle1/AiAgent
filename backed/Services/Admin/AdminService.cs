@@ -23,6 +23,7 @@ public sealed class ProjectAccessService : IProjectAccessService
 
     public bool CanAccess(AuthenticatedUser user, long projectId)
     {
+        if (user.IsCustomer) return false;
         if (user.IsAdministrator) return _db.Queryable<AiCodeProject>().Any(item => item.Id == projectId && !item.IsDeleted);
         return _db.Queryable<AiUserCodeProject>().Any(item => item.UserId == user.Id && item.CodeProjectId == projectId)
             && _db.Queryable<AiCodeProject>().Any(item => item.Id == projectId && !item.IsDeleted);
@@ -30,6 +31,7 @@ public sealed class ProjectAccessService : IProjectAccessService
 
     public List<long> GetAccessibleProjectIds(AuthenticatedUser user)
     {
+        if (user.IsCustomer) return [];
         if (user.IsAdministrator)
             return _db.Queryable<AiCodeProject>().Where(item => !item.IsDeleted).Select(item => item.Id).ToList();
         return _db.Queryable<AiUserCodeProject>().Where(item => item.UserId == user.Id).Select(item => item.CodeProjectId).ToList();
@@ -38,6 +40,7 @@ public sealed class ProjectAccessService : IProjectAccessService
 
 public interface IAdminService
 {
+    Task<(AdminUserDto? User, string? Error)> UpdateUserPermissionsAsync(AuthenticatedUser administrator, string userId, AdminUserPermissionsRequest request, CancellationToken cancellationToken);
     Task<List<AdminUserDto>> ListUsersAsync(AuthenticatedUser administrator, CancellationToken cancellationToken);
     Task<(AdminUserDto? User, string? Error)> CreateUserAsync(AuthenticatedUser administrator, AdminCreateUserRequest request, CancellationToken cancellationToken);
     Task<(bool Succeeded, string? Error)> UpdateUserAliasAsync(AuthenticatedUser administrator, string userId, string? alias, CancellationToken cancellationToken);
@@ -79,7 +82,8 @@ public sealed class AdminService : IAdminService
     public async Task<(AdminUserDto? User, string? Error)> CreateUserAsync(AuthenticatedUser administrator, AdminCreateUserRequest request, CancellationToken cancellationToken)
     {
         RequireAdministrator(administrator);
-        var projectIds = NormalizeProjectIds(request.ProjectIds);
+        if (ValidatePermissions(request) is { } invalid) return (null, invalid);
+        var projectIds = request.Role == "user" ? NormalizeProjectIds(request.ProjectIds) : [];
         if (!AllProjectsExist(projectIds)) return (null, "One or more selected projects do not exist.");
         _db.Ado.BeginTran();
         try
@@ -90,10 +94,11 @@ public sealed class AdminService : IAdminService
                 _db.Ado.RollbackTran();
                 return (null, error);
             }
-            if (request.CanCommitCode)
+            if (request.CanCommitCode || request.Role != "user")
             {
-                _db.Updateable<AiUser>().SetColumns(item => item.CanCommitCode == true).Where(item => item.Id == user.Id).ExecuteCommand();
-                user.CanCommitCode = true;
+                user.Role = request.Role;
+                user.CanCommitCode = request.Role == "user" && request.CanCommitCode;
+                _db.Updateable(user).UpdateColumns(item => new { item.Role, item.CanCommitCode }).ExecuteCommand();
             }
             if (projectIds.Count > 0)
                 _db.Insertable(projectIds.Select(projectId => new AiUserCodeProject { UserId = user.Id, CodeProjectId = projectId }).ToList()).ExecuteCommand();
@@ -105,6 +110,54 @@ public sealed class AdminService : IAdminService
             _db.Ado.RollbackTran();
             throw;
         }
+    }
+
+    private static string? ValidatePermissions(AdminUserPermissionsRequest request)
+    {
+        if (request.Role is not ("admin" or "user" or "customer")) return "请选择有效的账号角色。";
+        if (request.Alias?.Trim().Length > 64) return "用户别名不能超过 64 个字符。";
+        if (request.Role == "customer" && (request.ProjectIds?.Count > 0 || request.CanCommitCode))
+            return "客户账号不能授予项目或代码提交权限。";
+        return null;
+    }
+
+    public Task<(AdminUserDto? User, string? Error)> UpdateUserPermissionsAsync(AuthenticatedUser administrator, string userId,
+        AdminUserPermissionsRequest request, CancellationToken cancellationToken)
+    {
+        RequireAdministrator(administrator);
+        cancellationToken.ThrowIfCancellationRequested();
+        Task<(AdminUserDto?, string?)> Fail(string message) => Task.FromResult<(AdminUserDto?, string?)>((null, message));
+        if (ValidatePermissions(request) is { } invalid) return Fail(invalid);
+        var user = _db.Queryable<AiUser>().First(u => u.Id == userId);
+        if (user == null) return Fail("账号不存在。");
+        var changed = user.Role != request.Role;
+        if (changed && administrator.Id == user.Id) return Fail("不能更改自己的管理员身份。");
+        if (changed && user.Role == "admin" && !user.IsDisabled &&
+            !_db.Queryable<AiUser>().Any(u => u.Role == "admin" && !u.IsDisabled && u.Id != userId))
+            return Fail("必须保留至少一名可用管理员。");
+        var ids = request.Role == "user" ? NormalizeProjectIds(request.ProjectIds) : [];
+        if (!AllProjectsExist(ids)) return Fail("所选项目不可用。");
+        user.Alias = string.IsNullOrWhiteSpace(request.Alias) ? null : request.Alias.Trim();
+        user.Role = request.Role;
+        user.CanCommitCode = request.Role == "user" && request.CanCommitCode;
+        var now = user.UpdatedAt = DateTime.UtcNow;
+        _db.Ado.BeginTran();
+        try
+        {
+            _db.Updateable(user).UpdateColumns(u => new { u.Alias, u.Role, u.CanCommitCode, u.UpdatedAt }).ExecuteCommand();
+            if (changed || request.Role != "admin")
+            {
+                _db.Deleteable<AiUserCodeProject>().Where(p => p.UserId == userId).ExecuteCommand();
+                if (ids.Count > 0)
+                    _db.Insertable(ids.Select(id => new AiUserCodeProject { UserId = userId, CodeProjectId = id }).ToList()).ExecuteCommand();
+            }
+            if (changed)
+                _db.Updateable<AiUserSession>().SetColumns(s => s.RevokedAt == now)
+                    .Where(s => s.UserId == userId && s.RevokedAt == null).ExecuteCommand();
+            _db.Ado.CommitTran();
+            return Task.FromResult<(AdminUserDto?, string?)>((ToUserDto(user, ids), null));
+        }
+        catch { _db.Ado.RollbackTran(); throw; }
     }
 
     public Task<(bool Succeeded, string? Error)> UpdateUserAliasAsync(AuthenticatedUser administrator, string userId, string? alias, CancellationToken cancellationToken)
@@ -134,6 +187,7 @@ public sealed class AdminService : IAdminService
         var user = _db.Queryable<AiUser>().First(item => item.Id == userId);
         if (user == null) return Task.FromResult((false, (string?)"The user does not exist."));
         if (string.Equals(user.Role, "admin", StringComparison.OrdinalIgnoreCase)) return Task.FromResult((false, (string?)"Administrators already have access to every project."));
+        if (user.Role == "customer") return Task.FromResult((false, (string?)"客户账号不允许授予项目权限。"));
         var normalized = NormalizeProjectIds(projectIds);
         if (!AllProjectsExist(normalized)) return Task.FromResult((false, (string?)"One or more selected projects do not exist."));
 
@@ -159,6 +213,7 @@ public sealed class AdminService : IAdminService
         cancellationToken.ThrowIfCancellationRequested();
         var user = _db.Queryable<AiUser>().First(item => item.Id == userId);
         if (user == null) return Task.FromResult((false, (string?)"The user does not exist."));
+        if (user.Role == "customer") return Task.FromResult((false, (string?)"客户账号不允许授予提交权限。"));
         if (string.Equals(user.Role, "admin", StringComparison.OrdinalIgnoreCase))
             return Task.FromResult((true, (string?)null));
 
@@ -346,11 +401,11 @@ public sealed class AdminService : IAdminService
         Id = user.Id,
         Username = user.Username,
         Alias = user.Alias,
-        Role = user.Role,
+        Role = user.Role is "admin" or "customer" ? user.Role : "user",
         IsDisabled = user.IsDisabled,
-        CanCommitCode = string.Equals(user.Role, "admin", StringComparison.OrdinalIgnoreCase) || user.CanCommitCode,
+        CanCommitCode = string.Equals(user.Role, "admin", StringComparison.OrdinalIgnoreCase) || (user.Role != "customer" && user.CanCommitCode),
         CreatedAt = AsUtc(user.CreatedAt),
-        ProjectIds = projectIds
+        ProjectIds = user.Role == "customer" ? [] : projectIds
     };
 
     private static void RequireAdministrator(AuthenticatedUser user)

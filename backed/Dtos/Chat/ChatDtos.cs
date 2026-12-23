@@ -217,6 +217,13 @@ public sealed class ChatCompleteRequest
     [JsonIgnore]
     public string ServerAttachmentContext { get; set; } = string.Empty;
 
+    // Rebuilt from authorized attachment IDs for every delivery, including retries.
+    [JsonIgnore]
+    internal HashSet<string> OriginalDocumentIds { get; } = new(StringComparer.Ordinal);
+
+    [JsonIgnore]
+    internal string OriginalDocumentContext { get; set; } = string.Empty;
+
     /// <summary>
     /// Server-only OCR results for third-party Codex profiles. Browser input must never populate this collection.
     /// </summary>

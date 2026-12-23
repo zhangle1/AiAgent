@@ -20,6 +20,9 @@
     <EmbeddedResource Include="Resources\ChatSkills\catalog-v1.json" LogicalName="AiAgent.ChatSkills.v1" />
     <EmbeddedResource Include="Resources\Models\models.dev.json" LogicalName="AiAgent.Models.models.dev.json" />
 
+    <EmbeddedResource Include="Services/PerformanceMonitor/Database/Oracle/001_monitor.sql" LogicalName="Guanmai.Oracle" />
+    <EmbeddedResource Include="Services/PerformanceMonitor/Database/SqlServer/001_monitor.sql" LogicalName="Guanmai.Schema" />
+    <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.53.3" />
     <PackageReference Include="ExcelDataReader" Version="3.7.0" />
     <PackageReference Include="PdfPig" Version="0.1.16" />
     <PackageReference Include="PDFtoImage" Version="5.4.0" />
