@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { Activity } from "lucide-react";
+import { ReadingSidebar } from "@/components/reading/ReadingSidebar";
+import { sessionBook } from "@/lib/reading";
+import { Activity, BookOpen } from "lucide-react";
 import { PerformanceMonitorMenu } from "@/components/performance-monitor/PerformanceMonitorMenu";
 import { performanceMonitorPath } from "@/lib/performance-monitor-navigation";
 import { PenTool } from "lucide-react";
@@ -32,6 +34,7 @@ type SessionMenuState = { session: SessionSummary; top: number; left: number };
 
 const mainItems: NavItem[] = [
   { href: "/chat", label: "聊天", icon: MessageSquare },
+  { href: "/reading", label: "阅读", icon: BookOpen },
   { href: "/image-studio", label: "图像设计", icon: PenTool },
 ];
 
@@ -113,7 +116,7 @@ export function AppSidebar({ compact = false, authStatus, resizeHandle }: { comp
         return;
       }
       loadingSessions = true;
-      void listSessions(controller.signal)
+      void listSessions(controller.signal, pathname === "/reading")
         .then(next => { if (!controller.signal.aborted) setSessions(next); })
         .catch(() => { /* Keep the current sidebar through a transient refresh failure. */ })
         .finally(() => {
@@ -193,11 +196,11 @@ export function AppSidebar({ compact = false, authStatus, resizeHandle }: { comp
     const preferences = new Map(projectPreferences.map((item) => [item.project_id, item]));
     const projectGroups = projects.map((project) => {
       const preference = preferences.get(project.id);
-      const projectSessions = sortSessions(sessions.filter((session) => session.project_id === project.id), preference?.sort_mode ?? "updated");
+      const projectSessions = sortSessions(sessions.filter((session) => !sessionBook(session.id) && session.project_id === project.id), preference?.sort_mode ?? "updated");
       return { key: `project-${project.id}`, label: project.display_name, project, preference, sessions: projectSessions, lastActivityAt: latestSessionTime(projectSessions) };
     }).filter((group) => group.sessions.length > 0 && !group.preference?.is_archived && group.label.toLocaleLowerCase().includes(projectSearch.trim().toLocaleLowerCase()));
     projectGroups.sort((left, right) => compareProjectGroups(left, right, sidebarPreference.project_sort_mode));
-    const unassigned = sessions.filter((session) => !session.project_id);
+    const unassigned = sessions.filter((session) => !sessionBook(session.id) && !session.project_id);
     return unassigned.length && (!query || "未归属项目".includes(query)) ? [...projectGroups, { key: "unassigned", label: "未归属项目", sessions: sortSessions(unassigned, "updated") }] : projectGroups;
   }, [projectPreferences, projects, sessions, sidebarPreference.project_sort_mode, projectSearch]);
   const pinnedGroups = useMemo(() => groups.filter((group) => group.project && group.preference?.is_pinned), [groups]);
@@ -222,7 +225,8 @@ export function AppSidebar({ compact = false, authStatus, resizeHandle }: { comp
   const chatActive = isActive(pathname, "/chat");
   const performanceMonitorActive = isActive(pathname, performanceMonitorPath);
   const monitorAdmin = authStatus?.role === "admin" || Boolean(authStatus?.is_admin);
-  const panelTitle = performanceMonitorActive ? "性能监测" : chatActive ? t("app.name") : workbenchActive ? "研发工作台" : "工具与设置";
+  const readingActive = pathname === "/reading";
+  const panelTitle = readingActive ? "阅读会话" : performanceMonitorActive ? "性能监测" : chatActive ? t("app.name") : workbenchActive ? "研发工作台" : "工具与设置";
   const panelItems = workbenchActive ? workbenchItems : toolItems;
 
   function revealPanel() {
@@ -340,7 +344,7 @@ export function AppSidebar({ compact = false, authStatus, resizeHandle }: { comp
           {!performanceMonitorActive && <button type="button" onClick={() => setSearchOpen(true)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-500 hover:bg-slate-100" title="搜索项目和会话（Ctrl / ⌘ + K）" aria-label="搜索项目和会话"><Search size={16}/></button>}
           <button type="button" onClick={() => window.dispatchEvent(new Event("aiagent:sidebar-toggle"))} className="hidden h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 lg:grid" title="收起侧边栏" aria-label="收起侧边栏"><PanelLeftClose size={16}/></button>
         </header>
-        {performanceMonitorActive ? <PerformanceMonitorMenu admin={monitorAdmin} /> : chatActive ? <section aria-label="会话记录" className="flex min-h-0 flex-1 flex-col px-2 pb-2">
+        {readingActive ? <ReadingSidebar sessions={sessions} /> : performanceMonitorActive ? <PerformanceMonitorMenu admin={monitorAdmin} /> : chatActive ? <section aria-label="会话记录" className="flex min-h-0 flex-1 flex-col px-2 pb-2">
           <button type="button" onClick={() => { router.push(newChatPath()); setMobileOpen(false); }} className="mx-1 flex h-9 shrink-0 items-center gap-2 rounded-lg px-2 text-sm font-medium text-slate-700 transition hover:bg-blue-50 hover:text-blue-700"><Edit3 size={15}/>新聊天</button>
           <button type="button" onClick={() => setIssuePickerOpen(true)} className="mx-1 flex h-9 shrink-0 items-center gap-2 rounded-lg px-2 text-sm font-medium text-blue-700 transition hover:bg-blue-50"><CheckSquare size={15}/>处理码云任务</button>
       <div className="workspace-scroll mt-2 min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
@@ -366,7 +370,7 @@ export function AppSidebar({ compact = false, authStatus, resizeHandle }: { comp
     }}/>, document.body)}
     {toolsOpen && <ToolDialog pathname={pathname} onClose={() => setToolsOpen(false)}/>}
     {searchOpen && (
-      <WorkspaceSearchDialog projects={projects} sessions={sessions} onClose={() => setSearchOpen(false)} onSelectProject={(project) => { setSearchOpen(false); setMobileOpen(false); router.push(newChatPath(project.id)); }} onSelectSession={(session) => { setSearchOpen(false); setMobileOpen(false); router.push(`/chat?session=${encodeURIComponent(session.id)}`); }}/>
+      <WorkspaceSearchDialog projects={projects} sessions={sessions} onClose={() => setSearchOpen(false)} onSelectProject={(project) => { setSearchOpen(false); setMobileOpen(false); router.push(newChatPath(project.id)); }} onSelectSession={(session) => { setSearchOpen(false); setMobileOpen(false); router.push(`${sessionBook(session.id) ? "/reading" : "/chat"}?session=${encodeURIComponent(session.id)}`); }}/>
     )}
     {projectMenu && (() => {
       const group = groups.find((item) => item.key === projectMenu.groupKey);

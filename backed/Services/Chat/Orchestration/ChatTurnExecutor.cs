@@ -35,7 +35,7 @@ internal sealed class ChatTurnExecutor(IChatOrchestrator orchestrator, ChatTurnP
         request.RuntimeUserId = user.Id;
         request.RuntimeUsername = user.Username;
         await preparation.PrepareAndRecordUserMessageAsync(user, request, cancellationToken);
-        request.ServerMemoryContext = await memory.BuildPromptContextAsync(user, request, cancellationToken);
+        request.ServerMemoryContext = Reading.ReadingSession.IsReading(request.SessionId) ? "" : await memory.BuildPromptContextAsync(user, request, cancellationToken);
         trace?.Complete("auth_session_context");
         trace?.Start("request_started");
         trace?.Complete("request_started");
@@ -112,7 +112,7 @@ internal sealed class ChatTurnExecutor(IChatOrchestrator orchestrator, ChatTurnP
             await preparation.PrepareAndRecordUserMessageAsync(user, request, cancellationToken, frozen);
             await Emit(new AgentStreamEvent { Type = "session_ready" }, cancellationToken);
             diagnosticStage = "codex_memory_context";
-            request.ServerMemoryContext = await memory.BuildPromptContextAsync(user, request, cancellationToken);
+            request.ServerMemoryContext = Reading.ReadingSession.IsReading(request.SessionId) ? "" : await memory.BuildPromptContextAsync(user, request, cancellationToken);
             diagnosticStage = "codex_turn_dispatch";
             await TraceAsync(trace?.Complete("auth_session_context"), cancellationToken);
             await TraceAsync(trace?.Start("request_started"), cancellationToken);

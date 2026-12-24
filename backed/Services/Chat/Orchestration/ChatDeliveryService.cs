@@ -470,6 +470,7 @@ public sealed class ChatDeliveryService(ISqlSugarClient database, IChatSessionSe
             && active.CodeProjectId == next.CodeProjectId && active.CodexModelId == next.CodexModelId && active.CodexReasoningEffort == next.CodexReasoningEffort && active.CodexSandboxMode == next.CodexSandboxMode
             && active.CodexFastMode == next.CodexFastMode
             && next.SkillInvocation is null && next.SkillInvocations.Count == 0
+            && Reading.ReadingSession.IsCasual(active) == Reading.ReadingSession.IsCasual(next)
             && ContextKey(active) == ContextKey(next);
     }
 

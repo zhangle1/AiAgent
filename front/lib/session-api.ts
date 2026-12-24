@@ -33,8 +33,8 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return payload as T;
 }
 
-export async function listSessions(signal?: AbortSignal): Promise<SessionSummary[]> {
-  return (await request<{ sessions: SessionSummary[] }>("/api/v1/sessions/list?limit=100", { signal })).sessions;
+export async function listSessions(signal?: AbortSignal, reading?: boolean): Promise<SessionSummary[]> {
+  return (await request<{ sessions: SessionSummary[] }>("/api/v1/sessions/list?limit=100" + (reading == null ? "" : "&reading=" + reading), { signal })).sessions;
 }
 export function createSession(payload: { project_id: number; title?: string }) { return request<SessionSummary>("/api/v1/sessions/create", { method: "POST", body: JSON.stringify(payload) }); }
 export function getSession(id: string, options?: { afterMessageId?: number; beforeMessageId?: number; fromMessageId?: number; limit?: number; signal?: AbortSignal }) {

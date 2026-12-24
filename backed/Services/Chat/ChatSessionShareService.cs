@@ -97,7 +97,7 @@ internal sealed class ChatSessionShareService(ISqlSugarClient database, IDataPro
 
     private static bool CanManage(ISqlSugarClient db, AuthenticatedUser owner, string sessionId)
     {
-        if (string.IsNullOrWhiteSpace(sessionId) || sessionId.Length > 64) return false;
+        if (string.IsNullOrWhiteSpace(sessionId) || sessionId.Length > 64 || Reading.ReadingSession.IsReading(sessionId)) return false;
         var session = db.Queryable<AiChatSession>()
             .First(row => row.Id == sessionId && row.UserId == owner.Id && !row.IsDeleted && !row.IsArchived);
         return session != null && (session.CodeProjectId is not long projectId || new ProjectAccessService(db).CanAccess(owner, projectId));

@@ -206,7 +206,7 @@ public sealed partial class ChatGoalTests
         public void Mode(string mode) => File.WriteAllText(Path.Combine(Root, "mode"), mode);
         public ChatCompleteRequest Request(ChatGoalRequest? goal = null) => new() { Goal = goal, Agent = "codex", Message = "work", RuntimeUserId = "owner", SessionId = "session", ClientRuntimeId = "fixture", MaintenanceWorkspacePath = Root };
         public CodexModelPolicyDto GoalPolicy { get; } = new();
-        public CodexChatService Service() => new(Db, new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Codex:Command"] = Command }).Build(), new Policy(GoalPolicy), new NoOcr());
+        public CodexChatService Service() => new(Db, new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Codex:Command"] = Command, ["DataPath"] = Root }).Build(), new Policy(GoalPolicy), new NoOcr());
         public ChatGoalState Goal() => JsonSerializer.Deserialize<ChatGoalState>(Db.Queryable<AiChatSession>().Single().GoalJson!, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         public JsonElement[] Calls() => File.ReadAllLines(Path.Combine(Root, "calls.jsonl")).Where(x => x.Length > 0).Select(x => JsonDocument.Parse(x).RootElement.Clone()).ToArray();
         public void Dispose()

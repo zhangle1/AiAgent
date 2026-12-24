@@ -1,9 +1,10 @@
 "use client";
 
-import { isValidElement, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { createContext, useContext, isValidElement, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronUp, Copy, FileCode2, Files, Loader2, PanelRightOpen } from "lucide-react";
 import type { Element } from "hast";
 import type { Parent, Root, RootContent } from "mdast";
+import { readingVisualFromPre } from "@/components/reading/ReadingVisual";
 import { ChatDocumentCard } from "@/components/chat/ChatDocumentCard";
 import { localZipReference, packageDownloadFromHref } from "@/lib/chat-packaging";
 import { ChatPackageDownload } from "@/components/chat/ChatPackageDownload";
@@ -15,6 +16,8 @@ import { ArchitectureDiagram, architectureSourceFromPre } from "@/components/cha
 import { MermaidDiagram, mermaidSourceFromPre } from "@/components/chat/MermaidDiagram";
 
 type MarkdownMessageProps = {
+  reading?: boolean;
+  streaming?: boolean;
   content: string;
   projectId?: number | null;
   onOpenCodeFile?: (reference: string) => Promise<void>;
@@ -112,6 +115,27 @@ function MarkdownPre({ children, ...props }: { children?: ReactNode }) {
   if (architecture !== null) return <ArchitectureDiagram source={architecture} />;
   const chart = mermaidSourceFromPre(children);
   return chart ? <MermaidDiagram chart={chart} /> : <CodeBlock {...domProps(props)}><code>{readChildrenText(children)}</code></CodeBlock>;
+}
+
+const ReadingStream = createContext<string | null>(null);
+
+function ReadingPre(props: { children?: ReactNode; node?: Element }) {
+  const stream = useContext(ReadingStream);
+  const chart = mermaidSourceFromPre(props.children);
+  if (chart) {
+    // Markdown accepts an unfinished fence at EOF. Wait for its closing line before parsing Mermaid.
+    if (stream !== null) {
+      const position = props.node?.position;
+      const block = position ? stream.slice(position.start.offset, position.end.offset) : "";
+      const fence = block.match(/^(`{3,}|~{3,})/)?.[1];
+      const lastLine = block.slice(block.lastIndexOf("\n") + 1).trim();
+      if (!fence || !lastLine.startsWith(fence) || !/^(`+|~+)$/.test(lastLine)) {
+        return <div role="status" className="my-3 rounded-xl border border-zinc-200 p-4 text-xs text-slate-500">正在绘制流程图…</div>;
+      }
+    }
+    return <MermaidDiagram chart={chart} reading/>;
+  }
+  return readingVisualFromPre(props.children, stream !== null) ?? <MarkdownPre {...props}/>;
 }
 
 function normalizeCodeLocation(value: string): string {
@@ -313,7 +337,7 @@ function codeListCandidate(node?: Element): CodeReferenceCandidate | null {
   return candidate && !markdownDocumentReferenceFromText(candidate.reference) ? candidate : null;
 }
 
-export function MarkdownMessage({ content, projectId, onOpenCodeFile, onOpenProjectMarkdownDocument, onOpenKnowledgeChapter, scopedKnowledgeChapters }: MarkdownMessageProps) {
+export function MarkdownMessage({ reading, streaming, content, projectId, onOpenCodeFile, onOpenProjectMarkdownDocument, onOpenKnowledgeChapter, scopedKnowledgeChapters }: MarkdownMessageProps) {
   const chapterFromPath = (reference: string) => stagedKnowledgeChapter(reference) ??
     scopedKnowledgeChapters?.get(reference.replace(/\\/g, "/").replace(/^\.\//, "").replace(/:[1-9]\d{0,8}$/, ""));
   // Keep the list renderer mounted when the surrounding chat or right panel updates.
@@ -333,6 +357,7 @@ export function MarkdownMessage({ content, projectId, onOpenCodeFile, onOpenProj
     return candidate && projectId && onOpenCodeFile ? <OpenCodeReference appearance="card" candidate={candidate} onOpenCodeFile={onOpenCodeFile} /> : null;
   };
   return (
+    <ReadingStream.Provider value={reading && streaming ? content : null}>
     <ReactMarkdown
       remarkPlugins={[remarkGfm, remarkAgentFileReferences]}
       urlTransform={(url) => {
@@ -384,7 +409,7 @@ export function MarkdownMessage({ content, projectId, onOpenCodeFile, onOpenProj
             ? <OpenCodeReference candidate={sourceReference} onOpenCodeFile={onOpenCodeFile} className="text-left text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-900">{code}</OpenCodeReference>
             : code;
         },
-        pre: MarkdownPre,
+        pre: reading ? ReadingPre : MarkdownPre,
         a: ({ href, children, ...props }) => {
           const runtimeTest = runtimeTestFromHref(href, projectId);
           if (runtimeTest) return <a href={runtimeTest} target="_blank" rel="noopener noreferrer" className="my-2 inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 font-semibold text-emerald-800 hover:bg-emerald-100">↗ 在新窗口测试功能</a>;
@@ -414,5 +439,6 @@ export function MarkdownMessage({ content, projectId, onOpenCodeFile, onOpenProj
     >
       {content}
     </ReactMarkdown>
+    </ReadingStream.Provider>
   );
 }

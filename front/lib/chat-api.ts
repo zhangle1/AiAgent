@@ -184,10 +184,10 @@ export async function completeChat(payload: ChatCompleteRequest): Promise<ChatCo
   );
 }
 
-export async function uploadChatImage(file: File): Promise<ChatImageAttachment> {
+export async function uploadChatImage(file: File, signal?: AbortSignal): Promise<ChatImageAttachment> {
   const body = new FormData();
   body.set("file", file);
-  return parseJson<ChatImageAttachment>(await fetch("/api/v1/chat/attachments/images", { method: "POST", body }));
+  return parseJson<ChatImageAttachment>(await fetch("/api/v1/chat/attachments/images", { method: "POST", body, signal }));
 }
 
 export async function uploadChatDrawing(file: File, signal: AbortSignal): Promise<ChatImageAttachment> {

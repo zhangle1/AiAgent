@@ -217,6 +217,9 @@ public sealed class ChatCompleteRequest
     [JsonIgnore]
     public string ServerAttachmentContext { get; set; } = string.Empty;
 
+    [JsonIgnore]
+    internal string ServerReadingContext { get; set; } = string.Empty;
+
     // Rebuilt from authorized attachment IDs for every delivery, including retries.
     [JsonIgnore]
     internal HashSet<string> OriginalDocumentIds { get; } = new(StringComparer.Ordinal);

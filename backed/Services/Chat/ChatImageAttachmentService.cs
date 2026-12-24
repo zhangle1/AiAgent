@@ -99,7 +99,8 @@ public sealed class ChatImageAttachmentService : IChatImageAttachmentService
         PruneExpired();
         var ids = attachmentIds.Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id.Trim()).Distinct(StringComparer.Ordinal).ToList();
         if (ids.Count == 0) return Task.FromResult(new List<ResolvedChatImageAttachment>());
-        if (ids.Count > MaxImagesPerTurn) throw new InvalidOperationException($"At most {MaxImagesPerTurn} images can be attached to one Codex turn.");
+        var limit = Reading.ReadingSession.IsReading(sessionId) ? 10 : MaxImagesPerTurn;
+        if (ids.Count > limit) throw new InvalidOperationException($"At most {limit} images can be attached to one Codex turn.");
 
         var attachments = new List<ResolvedChatImageAttachment>(ids.Count);
         foreach (var id in ids)

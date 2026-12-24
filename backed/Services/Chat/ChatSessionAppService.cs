@@ -17,10 +17,10 @@ public sealed class ChatSessionAppService : IDynamicApiController
     public ChatSessionAppService(IHttpContextAccessor httpContextAccessor, IAuthService authService, IChatSessionService sessions, IChatDebugTraceStore debugTraceStore) => (_httpContextAccessor, _authService, _sessions, _debugTraceStore) = (httpContextAccessor, authService, sessions, debugTraceStore);
 
     [HttpGet("list")]
-    public Task<ActionResult<object>> List([FromQuery] int limit = 50, CancellationToken cancellationToken = default)
+    public Task<ActionResult<object>> List([FromQuery] int limit = 50, CancellationToken cancellationToken = default, [FromQuery] bool? reading = null)
         => new WebRequestAuthentication(_httpContextAccessor.HttpContext!, cancellationToken)
             .ReadAsync<object>(_authService, async (user, token) =>
-                new OkObjectResult(new { sessions = await _sessions.ListAsync(user, Math.Clamp(limit, 1, 100), token) }));
+                new OkObjectResult(new { sessions = await _sessions.ListAsync(user, Math.Clamp(limit, 1, 100), token, reading) }));
 
     [HttpPost("create")]
     public async Task<IActionResult> Create([FromBody] CreateChatSessionRequest request, CancellationToken cancellationToken)

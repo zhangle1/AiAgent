@@ -74,7 +74,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   if (authStatus.role === "customer") return <TeamProvider key={authStatus.user_id ?? authStatus.username} customer>
     <CustomerChat account={authStatus.alias || authStatus.username || "客户"}/>
   </TeamProvider>;
-  const contentHeight = pathname === "/chat" ? "chat-viewport" : "min-h-screen";
+  const contentHeight = pathname === "/chat" || pathname === "/reading" ? "chat-viewport" : "min-h-screen";
   const layoutStyle = { "--workspace-sidebar-width": `${sidebarWidth}px` } as CSSProperties;
   // Keep active streams mounted during protected-page navigation and begin recovery only after login.
   let content: ReactNode = loading;
@@ -82,7 +82,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     content = isDashboardWorkspace || pathname === "/runtime-test" || pathname === "/image-studio" ? children : <div className="contents" style={layoutStyle}>
       <AppSidebar compact={sidebarCompact} authStatus={authStatus}
         resizeHandle={!sidebarCompact && <SidebarResizeHandle width={sidebarWidth} onResize={setSidebarWidth} />} />
-      {pathname !== "/chat" && <MobileWorkspaceLauncher />}
+      {pathname !== "/chat" && pathname !== "/reading" && <MobileWorkspaceLauncher />}
       <div className={`${contentHeight} pl-0 ${sidebarCompact ? "lg:pl-14" : "lg:pl-[var(--workspace-sidebar-width)]"}`}>{children}</div>
     </div>;
   }

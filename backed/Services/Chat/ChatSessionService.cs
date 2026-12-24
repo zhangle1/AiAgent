@@ -18,7 +18,7 @@ public interface IChatSessionService
     Task<ChatSessionSummaryDto> CreateDraftAsync(AuthenticatedUser user, long projectId, string title, string draftContent, IReadOnlyList<ChatImageAttachmentDto> imageAttachments, string? imageWarning, CancellationToken cancellationToken);
     Task RecordUserMessageAsync(AuthenticatedUser user, ChatCompleteRequest request, CancellationToken cancellationToken);
     Task RecordAssistantMessageAsync(AuthenticatedUser user, ChatCompleteRequest request, string content, string? thinking, object? citations, string? modelId, string? model, CancellationToken cancellationToken);
-    Task<List<ChatSessionSummaryDto>> ListAsync(AuthenticatedUser user, int limit, CancellationToken cancellationToken);
+    Task<List<ChatSessionSummaryDto>> ListAsync(AuthenticatedUser user, int limit, CancellationToken cancellationToken, bool? reading = null);
     Task<ChatSessionDetailDto?> GetAsync(AuthenticatedUser user, string sessionId, CancellationToken cancellationToken, long? afterMessageId = null,
         int? limit = null, long? beforeMessageId = null, long? fromMessageId = null);
     Task<List<ChatQuestionDto>?> QuestionsAsync(AuthenticatedUser user, string sessionId, long beforeMessageId, CancellationToken cancellationToken);
@@ -183,7 +183,8 @@ public sealed class ChatSessionService : IChatSessionService
         session.UpdatedAt = DateTime.UtcNow;
         session.SortOrder = NextSortOrder(user.Id);
         _db.Updateable(session).UpdateColumns(x => new { x.Title, x.PreferencesJson, x.CodeProjectId, x.SortOrder, x.UpdatedAt }).ExecuteCommand();
-        await _memory.RecordObservationAsync(user, session.CodeProjectId, session.Id, "user_message", request.Message, cancellationToken);
+        if (!Reading.ReadingSession.IsReading(session.Id))
+            await _memory.RecordObservationAsync(user, session.CodeProjectId, session.Id, "user_message", request.Message, cancellationToken);
     }
 
     public async Task RecordAssistantMessageAsync(AuthenticatedUser user, ChatCompleteRequest request, string content, string? thinking, object? citations, string? modelId, string? model, CancellationToken cancellationToken)
@@ -220,6 +221,7 @@ public sealed class ChatSessionService : IChatSessionService
         if (string.IsNullOrWhiteSpace(request.CommandId)) insert.ExecuteCommand();
         else request.SavedAssistantMessageId = insert.ExecuteReturnBigIdentity();
         _db.Updateable<AiChatSession>().SetColumns(x => x.UpdatedAt == DateTime.UtcNow).Where(x => x.Id == session.Id).ExecuteCommand();
+        if (Reading.ReadingSession.IsReading(session.Id)) return;
         try
         {
             await _sessionArchive.SyncPlatformSessionAsync(user, session.Id, CancellationToken.None);
@@ -231,9 +233,12 @@ public sealed class ChatSessionService : IChatSessionService
         await _memory.RecordObservationAsync(user, session.CodeProjectId, session.Id, "assistant_message", content, cancellationToken);
     }
 
-    public Task<List<ChatSessionSummaryDto>> ListAsync(AuthenticatedUser user, int limit, CancellationToken cancellationToken)
+    public Task<List<ChatSessionSummaryDto>> ListAsync(AuthenticatedUser user, int limit, CancellationToken cancellationToken, bool? reading = null)
     {
-        var sessions = _db.Queryable<AiChatSession>().Where(x => x.UserId == user.Id && !x.IsDeleted && !x.IsArchived).OrderByDescending(x => x.IsPinned).OrderByDescending(x => x.SortOrder).OrderByDescending(x => x.UpdatedAt).Take(limit).ToList();
+        var query = _db.Queryable<AiChatSession>().Where(x => x.UserId == user.Id && !x.IsDeleted && !x.IsArchived);
+        if (reading == true) query = query.Where(x => x.Id.StartsWith("read-") && x.Id.Length == 62);
+        if (reading == false) query = query.Where(x => !x.Id.StartsWith("read-") || x.Id.Length != 62);
+        var sessions = query.OrderByDescending(x => x.IsPinned).OrderByDescending(x => x.SortOrder).OrderByDescending(x => x.UpdatedAt).Take(limit).ToList();
         if (sessions.Count == 0) return Task.FromResult(new List<ChatSessionSummaryDto>());
         var ids = sessions.Select(x => x.Id).ToList();
         var activity = _db.Queryable<AiChatMessage>().Where(x => ids.Contains(x.SessionId)).GroupBy(x => x.SessionId)
@@ -456,6 +461,8 @@ public sealed class ChatSessionService : IChatSessionService
         var session = _db.Queryable<AiChatSession>().First(x => x.Id == sessionId && !x.IsDeleted);
         if (session != null && session.UserId == user.Id && !session.IsArchived)
         {
+            if (Reading.ReadingSession.IsReading(sessionId) && session.CodeProjectId != request.CodeProjectId)
+                throw new InvalidOperationException("切换项目须新建阅读会话。");
             session.CodeProjectId = ResolveProjectId(user, request.CodeProjectId);
             ValidateRepositoryScope(user, session.CodeProjectId, request.CodeRepositoryNames);
             session.PreferencesJson = SerializePreferences(request, session.PreferencesJson);
